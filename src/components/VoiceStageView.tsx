@@ -32,6 +32,7 @@ import {
 import { P2PFileTransferItem } from "../lib/p2pFileTransfer";
 import { RoomSnapshot } from "../lib/roomManager";
 import { BUILTIN_SOUNDBOARD_CLIPS, readAudioFileAsClip } from "../lib/soundboard";
+import { soundManager } from "../lib/soundManager";
 import {
   ScreenShareConfig,
   SoundboardClip,
@@ -586,11 +587,12 @@ export function VoiceStageView({
         <div className="mx-auto flex items-center gap-2">
           <button
             type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
             onClick={onToggleMute}
-            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium transition-colors ${
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium tv-hover-lift ${
               selfParticipant?.isMuted
                 ? "bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30"
-                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
+                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:border-indigo-400/40 hover:bg-white/10"
             }`}
           >
             {selfParticipant?.isMuted ? (
@@ -603,11 +605,12 @@ export function VoiceStageView({
 
           <button
             type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
             onClick={onToggleDeafen}
-            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium transition-colors ${
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium tv-hover-lift ${
               selfParticipant?.isDeafened
                 ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30"
-                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
+                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:border-indigo-400/40 hover:bg-white/10"
             }`}
           >
             {selfParticipant?.isDeafened ? (
@@ -622,12 +625,13 @@ export function VoiceStageView({
 
           <button
             type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
             onClick={onToggleWebcam}
             title={`Webcam (${VIDEO_QUALITY_PRESETS[webcamQuality].label}, max ${VIDEO_QUALITY_PRESETS[webcamQuality].bitrateMbpsLabel})`}
-            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium transition-colors ${
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium tv-hover-lift ${
               selfParticipant?.webcamStream
                 ? "bg-indigo-500 text-white hover:bg-indigo-400"
-                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
+                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:border-indigo-400/40 hover:bg-white/10"
             }`}
           >
             {selfParticipant?.webcamStream ? (
@@ -640,6 +644,7 @@ export function VoiceStageView({
 
           <button
             type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
             onClick={onToggleScreen}
             title={
               selfParticipant?.screenStream
@@ -648,10 +653,10 @@ export function VoiceStageView({
                     screenConfig.resolution === "source" ? "Quelle" : screenConfig.resolution
                   } · ${screenConfig.fps} FPS · ${screenConfig.bitrateMbps} Mbit/s)`
             }
-            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium transition-colors ${
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium tv-hover-lift ${
               selfParticipant?.screenStream
                 ? "bg-rose-500 text-white hover:bg-rose-400"
-                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
+                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:border-indigo-400/40 hover:bg-white/10"
             }`}
           >
             {selfParticipant?.screenStream ? (

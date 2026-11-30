@@ -1,11 +1,45 @@
 import Peer, { DataConnection } from "peerjs";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import { BaseDirectory, mkdir, writeFile } from "@tauri-apps/plugin-fs";
+import { BaseDirectory, mkdir, readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Profile } from "../types/social";
 import { soundManager } from "./soundManager";
 import { RTC_CONFIG } from "./webrtc";
+
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+export function isImageTransferFile(fileName: string, mimeType?: string): boolean {
+  if (mimeType && mimeType.toLowerCase().startsWith("image/")) return true;
+  return IMAGE_EXT_REGEX.test(fileName.trim());
+}
+
+export function guessImageMime(fileName: string, mimeType?: string): string {
+  if (mimeType && mimeType.toLowerCase().startsWith("image/")) return mimeType;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".bmp")) return "image/bmp";
+  return "image/jpeg";
+}
+
+export async function loadLocalImageAsBlobUrl(
+  localFullPath?: string,
+  fileName = "image.png",
+  mimeType?: string
+): Promise<string | null> {
+  if (!localFullPath || !isTauriRuntime()) return null;
+  try {
+    const bytes = await readFile(localFullPath);
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy], { type: guessImageMime(fileName, mimeType) });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
 
 export const MAX_P2P_FILE_BYTES = 500 * 1024 * 1024; // 500 MB
 const CHUNK_SIZE = 64 * 1024; // 64 KB
@@ -90,10 +124,10 @@ function loadStoredTransfers(): P2PFileTransferItem[] {
     const parsed = JSON.parse(raw) as P2PFileTransferItem[];
     if (!Array.isArray(parsed)) return [];
     return parsed.map((item) => {
-      // Rebuild convertFileSrc preview URL for locally saved images in Tauri
+      // Rebuild convertFileSrc preview URL for locally saved images/GIFs in Tauri
       if (
         item.localFullPath &&
-        item.mimeType.startsWith("image/") &&
+        isImageTransferFile(item.fileName, item.mimeType) &&
         isTauriRuntime()
       ) {
         return { ...item, previewUrl: convertFileSrc(item.localFullPath) };
@@ -129,6 +163,16 @@ async function saveBytesLocally(
   mimeType: string
 ): Promise<{ localFullPath?: string; previewUrl?: string }> {
   const safeName = `${transferId.slice(0, 8)}_${sanitizeFileName(fileName)}`;
+  const isImg = isImageTransferFile(fileName, mimeType);
+  const resolvedMime = isImg ? guessImageMime(fileName, mimeType) : mimeType;
+
+  // Create immediate session Blob URL so images & animated GIFs always render instantly
+  let blobUrl: string | undefined;
+  if (isImg) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    blobUrl = URL.createObjectURL(new Blob([copy], { type: resolvedMime }));
+  }
 
   if (isTauriRuntime()) {
     try {
@@ -137,21 +181,14 @@ async function saveBytesLocally(
       await writeFile(relPath, bytes, { baseDir: BaseDirectory.AppData });
       const baseDir = await appDataDir();
       const fullPath = await join(baseDir, "transfers", safeName);
-      const previewUrl = mimeType.startsWith("image/") ? convertFileSrc(fullPath) : undefined;
+      const previewUrl = isImg ? blobUrl || convertFileSrc(fullPath) : undefined;
       return { localFullPath: fullPath, previewUrl };
     } catch (err) {
       console.warn("[TafelVoice] Failed to write transfer to AppData:", err);
     }
   }
 
-  // Fallback for browser dev mode
-  if (mimeType.startsWith("image/")) {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const blob = new Blob([copy], { type: mimeType });
-    return { previewUrl: URL.createObjectURL(blob) };
-  }
-  return {};
+  return { previewUrl: blobUrl };
 }
 
 export async function openTransferInFolder(localFullPath?: string): Promise<void> {

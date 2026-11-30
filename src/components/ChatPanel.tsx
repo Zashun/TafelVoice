@@ -21,6 +21,8 @@ import {
 import {
   P2PFileTransferItem,
   formatFileSize,
+  isImageTransferFile,
+  loadLocalImageAsBlobUrl,
   openTransferInFolder,
 } from "../lib/p2pFileTransfer";
 import { ChatMessage, PresenceStatus, Profile, formatHandle } from "../types/social";
@@ -75,6 +77,91 @@ function extractYouTubeIds(rawText: unknown): Array<{ url: string; videoId: stri
     }
   }
   return found;
+}
+
+function extractImageUrls(rawText: unknown): string[] {
+  const text = typeof rawText === "string" ? rawText : "";
+  if (!text) return [];
+  const urlRegex = /(https?:\/\/[^\s]+)/gi;
+  const matches = text.match(urlRegex) || [];
+  const results: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of matches) {
+    const clean = raw.replace(/[),.!?]+$/, "");
+    if (seen.has(clean)) continue;
+    const withoutQuery = clean.split("?")[0].split("#")[0].toLowerCase();
+    const isDirectImgExt = /\.(gif|png|jpe?g|webp|bmp|avif)$/i.test(withoutQuery);
+    const isKnownGifHost =
+      /^https?:\/\/(media\d*\.giphy\.com|i\.giphy\.com|media\.tenor\.com|c\.tenor\.com|i\.imgur\.com)\//i.test(
+        clean
+      );
+    if (isDirectImgExt || isKnownGifHost) {
+      seen.add(clean);
+      results.push(clean);
+    }
+  }
+  return results;
+}
+
+function TransferInlineImage({
+  transfer,
+  compact,
+  onOpenLightbox,
+}: {
+  transfer: P2PFileTransferItem;
+  compact: boolean;
+  onOpenLightbox: (url: string, name: string) => void;
+}) {
+  const [src, setSrc] = useState<string | null>(transfer.previewUrl || null);
+  const triedFallbackRef = useRef(false);
+
+  useEffect(() => {
+    setSrc(transfer.previewUrl || null);
+    triedFallbackRef.current = false;
+  }, [transfer.previewUrl, transfer.id]);
+
+  useEffect(() => {
+    if (!src && transfer.localFullPath && !triedFallbackRef.current) {
+      triedFallbackRef.current = true;
+      loadLocalImageAsBlobUrl(transfer.localFullPath, transfer.fileName, transfer.mimeType).then(
+        (blobUrl) => {
+          if (blobUrl) setSrc(blobUrl);
+        }
+      );
+    }
+  }, [src, transfer.localFullPath, transfer.fileName, transfer.mimeType]);
+
+  if (!src) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenLightbox(src, transfer.fileName)}
+      className="block overflow-hidden rounded-xl border border-white/10 bg-[#13161f] hover:border-indigo-400/70 hover:shadow-lg transition-all duration-150"
+    >
+      <img
+        src={src}
+        alt={transfer.fileName}
+        onError={() => {
+          if (!triedFallbackRef.current && transfer.localFullPath) {
+            triedFallbackRef.current = true;
+            loadLocalImageAsBlobUrl(
+              transfer.localFullPath,
+              transfer.fileName,
+              transfer.mimeType
+            ).then((blobUrl) => {
+              if (blobUrl) setSrc(blobUrl);
+            });
+          }
+        }}
+        className={
+          compact
+            ? "max-h-48 max-w-full object-contain"
+            : "max-h-80 max-w-md object-contain"
+        }
+      />
+    </button>
+  );
 }
 
 function openExternalLink(url: string): void {
@@ -438,7 +525,9 @@ export function ChatPanel({
           timeline.map((entry) => {
             if (entry.kind === "transfer") {
               const t = entry.data;
-              const isImage = t.mimeType.startsWith("image/") && Boolean(t.previewUrl);
+              const isImage =
+                isImageTransferFile(t.fileName, t.mimeType) &&
+                Boolean(t.previewUrl || t.localFullPath);
               return (
                 <div key={`tx-${t.id}`} className="flex items-start gap-2.5">
                   <Avatar
@@ -457,27 +546,15 @@ export function ChatPanel({
                       <span className="text-[10px] text-zinc-500">{formatTime(t.createdAt)}</span>
                     </div>
 
-                    {isImage && t.status === "completed" && t.previewUrl ? (
+                    {isImage && t.status === "completed" ? (
                       <div className="mt-1.5 space-y-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLightboxImage({ url: t.previewUrl!, name: t.fileName })
-                          }
-                          className="block overflow-hidden rounded-xl border border-white/10 bg-[#13161f] hover:border-indigo-400/60 transition-colors"
-                        >
-                          <img
-                            src={t.previewUrl}
-                            alt={t.fileName}
-                            className={
-                              compact
-                                ? "max-h-40 max-w-full object-contain"
-                                : "max-h-64 max-w-sm object-contain"
-                            }
-                          />
-                        </button>
+                        <TransferInlineImage
+                          transfer={t}
+                          compact={compact}
+                          onOpenLightbox={(url, name) => setLightboxImage({ url, name })}
+                        />
                         <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
-                          <span className="truncate max-w-[160px]">{t.fileName}</span>
+                          <span className="truncate max-w-[180px]">{t.fileName}</span>
                           <span>· {formatFileSize(t.fileSize)}</span>
                           {t.localFullPath && (
                             <button
@@ -486,7 +563,7 @@ export function ChatPanel({
                               className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300"
                             >
                               <FolderOpen className="h-3 w-3" />
-                              <span>Ordner</span>
+                              <span>Im Ordner öffnen</span>
                             </button>
                           )}
                         </div>
@@ -544,6 +621,7 @@ export function ChatPanel({
             const senderColor = m.sender?.avatar_color || "#6366f1";
             const repliedMsg = m.reply_to_id ? messageById.get(m.reply_to_id) : null;
             const ytLinks = extractYouTubeIds(m.content);
+            const imageLinks = extractImageUrls(m.content);
 
             const reactionGroups = new Map<string, { count: number; mine: boolean }>();
             for (const r of m.reactions || []) {
@@ -652,6 +730,34 @@ export function ChatPanel({
                   >
                     {renderMessageText(m.content)}
                   </p>
+
+                  {/* Direct Image / GIF / Meme URL Previews */}
+                  {imageLinks.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {imageLinks.map((imgUrl) => (
+                        <button
+                          key={imgUrl}
+                          type="button"
+                          onClick={() => setLightboxImage({ url: imgUrl, name: imgUrl })}
+                          className="block overflow-hidden rounded-xl border border-white/10 bg-[#13161f] hover:border-indigo-400/70 hover:shadow-lg transition-all duration-150"
+                        >
+                          <img
+                            src={imgUrl}
+                            alt="Bild-Vorschau"
+                            loading="lazy"
+                            onError={(e) => {
+                              (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+                            }}
+                            className={
+                              compact
+                                ? "max-h-48 max-w-full object-contain"
+                                : "max-h-80 max-w-md object-contain"
+                            }
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {/* YouTube Link Previews */}
                   {ytLinks.length > 0 && (

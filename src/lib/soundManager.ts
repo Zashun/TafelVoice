@@ -7,10 +7,12 @@ class SoundManager {
     ringtoneEnabled: true,
     messageSoundEnabled: true,
     callSoundsEnabled: true,
+    hoverSoundsEnabled: true,
   };
 
   private outputDeviceId = "default";
   private isDnd = false;
+  private lastHoverTs = 0;
   private ringInterval: number | null = null;
   private sinkAudioEl: HTMLAudioElement | null = null;
   private sinkDestination: MediaStreamAudioDestinationNode | null = null;
@@ -202,6 +204,17 @@ class SoundManager {
   playTestSound(): void {
     this.playTone(587.33, 0.12, 0.09, 0, "sine");
     this.playTone(880.0, 0.16, 0.09, 0.1, "sine");
+  }
+
+  /**
+   * Ultra-short (~15 ms), very soft tactile UI hover tick with 65 ms rate-limit cooldown.
+   */
+  playHoverTick(): void {
+    if (!this.settings.hoverSoundsEnabled) return;
+    const now = performance.now();
+    if (now - this.lastHoverTs < 65) return;
+    this.lastHoverTs = now;
+    this.playTone(940, 0.016, 0.022, 0, "sine", 1180);
   }
 }
 

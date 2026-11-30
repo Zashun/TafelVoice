@@ -13,6 +13,7 @@ import {
   Headphones,
   Loader2,
   LogOut,
+  Maximize2,
   Mic,
   MicOff,
   Palette,
@@ -129,6 +130,7 @@ function loadPrefs(): SavedPrefs {
       ringtoneEnabled: true,
       messageSoundEnabled: true,
       callSoundsEnabled: true,
+      hoverSoundsEnabled: true,
     },
     hotkeySettings: {
       toggleMuteHotkey: null,
@@ -296,7 +298,7 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.4.1");
+  const [appVersion, setAppVersion] = useState("1.4.2");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -1567,12 +1569,13 @@ export function App() {
           {/* Home: Direct Messages & Friends */}
           <button
             type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
             onClick={() => {
               setActiveNav("dm");
               setMainView(selectedDmFriendId ? "chat" : "friends");
             }}
             title="Direktnachrichten & Freunde"
-            className={`relative flex h-12 w-12 items-center justify-center rounded-2xl transition-all ${
+            className={`relative flex h-12 w-12 items-center justify-center rounded-2xl tv-hover-lift ${
               activeNav === "dm"
                 ? "bg-indigo-500 text-white shadow-lg shadow-indigo-500/30"
                 : "bg-[#161923] text-zinc-300 hover:rounded-xl hover:bg-indigo-500/80 hover:text-white"
@@ -1598,6 +1601,7 @@ export function App() {
                 <button
                   key={g.id}
                   type="button"
+                  onMouseEnter={() => soundManager.playHoverTick()}
                   onClick={() => {
                     setActiveNav(g.id);
                     setMainView(
@@ -1605,10 +1609,10 @@ export function App() {
                     );
                   }}
                   title={`${g.name}${occupants.length > 0 ? ` (${occupants.length} im Voice)` : ""}`}
-                  className={`relative flex h-12 w-12 items-center justify-center rounded-2xl text-sm font-bold transition-all ${
+                  className={`relative flex h-12 w-12 items-center justify-center rounded-2xl text-sm font-bold tv-hover-lift ${
                     isSelected
                       ? "ring-2 ring-white/80 shadow-lg"
-                      : "hover:rounded-xl opacity-90 hover:opacity-100"
+                      : "hover:rounded-xl opacity-90 hover:opacity-100 hover:ring-2 hover:ring-indigo-400/60"
                   }`}
                   style={{
                     backgroundColor: g.avatar_url
@@ -1713,10 +1717,11 @@ export function App() {
                   return (
                     <div
                       key={item.friendshipId}
-                      className={`group flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition-colors ${
+                      onMouseEnter={() => soundManager.playHoverTick()}
+                      className={`group flex items-center justify-between gap-2 rounded-xl border px-2 py-1.5 tv-hover-lift ${
                         isSelected
-                          ? "bg-white/[0.09] text-white"
-                          : "text-zinc-300 hover:bg-white/[0.04]"
+                          ? "border-indigo-500/35 bg-white/[0.09] text-white"
+                          : "border-transparent text-zinc-300 hover:border-white/10 hover:bg-white/[0.06]"
                       }`}
                     >
                       <button
@@ -1894,11 +1899,12 @@ export function App() {
                   </div>
                   <button
                     type="button"
+                    onMouseEnter={() => soundManager.playHoverTick()}
                     onClick={() => handleJoinGroupVoice(activeGroup)}
-                    className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition-colors ${
+                    className={`flex w-full items-center justify-between rounded-xl border px-2.5 py-2 text-xs font-medium tv-hover-lift ${
                       activeCall?.groupId === activeGroup.id
-                        ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
-                        : "text-zinc-300 hover:bg-white/[0.05] hover:text-white"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                        : "border-transparent text-zinc-300 hover:border-emerald-500/25 hover:bg-white/[0.06] hover:text-white"
                     }`}
                   >
                     <span className="flex items-center gap-2 truncate">
@@ -1969,28 +1975,37 @@ export function App() {
             </>
           ) : null}
 
-          {/* Mini Active Voice Status Strip (above Profile Bar) */}
+          {/* Prominent Interactive Active Voice Status Banner (above Profile Bar) */}
           {activeCall && (
-            <div className="border-t border-emerald-500/20 bg-emerald-500/[0.08] px-3 py-2">
-              <div className="flex items-center justify-between gap-2">
+            <div className="border-t border-emerald-500/25 bg-emerald-500/[0.08] p-2.5">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  onMouseEnter={() => soundManager.playHoverTick()}
                   onClick={() => setMainView("voice")}
-                  className="min-w-0 text-left"
+                  title="Klicken um direkt zurück in die große Call-Ansicht zu wechseln"
+                  className="group flex flex-1 flex-col gap-1 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-2 text-left transition-all duration-150 hover:scale-[1.018] hover:border-emerald-400/75 hover:bg-emerald-500/22 hover:shadow-[0_0_18px_rgba(16,185,129,0.24)] min-w-0"
                 >
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                    <span>Sprache verbunden</span>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-300">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                      <span>Sprache verbunden</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-md bg-emerald-400/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-200 group-hover:bg-emerald-400 group-hover:text-black transition-colors">
+                      <Maximize2 className="h-2.5 w-2.5" />
+                      <span>Zurück zum Call</span>
+                    </span>
                   </div>
-                  <div className="truncate text-[10px] text-zinc-400">{activeCall.title}</div>
+                  <div className="truncate text-[10px] text-zinc-300">{activeCall.title}</div>
                 </button>
                 <button
                   type="button"
+                  onMouseEnter={() => soundManager.playHoverTick()}
                   onClick={handleLeaveCall}
                   title="Verbindung trennen"
-                  className="rounded-lg bg-rose-500/20 p-1.5 text-rose-300 hover:bg-rose-500 hover:text-white transition-colors"
+                  className="flex h-12 w-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 text-rose-300 hover:bg-rose-500 hover:text-white transition-all duration-150"
                 >
-                  <PhoneOff className="h-3.5 w-3.5" />
+                  <PhoneOff className="h-4 w-4" />
                 </button>
               </div>
             </div>

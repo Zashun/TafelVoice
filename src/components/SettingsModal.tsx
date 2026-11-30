@@ -577,11 +577,12 @@ export function SettingsModal({
             <button
               key={tab.id}
               type="button"
+              onMouseEnter={() => soundManager.playHoverTick()}
               onClick={() => setActiveTab(tab.id)}
-              className={`relative flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+              className={`relative flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium tv-hover-lift ${
                 activeTab === tab.id
                   ? "bg-indigo-500/20 text-white border border-indigo-500/35"
-                  : "text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200 border border-transparent"
+                  : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 border border-transparent hover:border-white/10"
               }`}
             >
               <span className={activeTab === tab.id ? "text-indigo-400" : "text-zinc-500"}>
@@ -713,12 +714,13 @@ export function SettingsModal({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(
                       [
                         { key: "ringtoneEnabled", label: "Klingelton", desc: "Ein-/Ausgehende Calls" },
                         { key: "messageSoundEnabled", label: "Nachrichten", desc: "Neue DMs & Gruppen" },
                         { key: "callSoundsEnabled", label: "Call-Sounds", desc: "Join, Leave & Mute" },
+                        { key: "hoverSoundsEnabled", label: "UI-Hover-Sounds", desc: "Dezenter Klick beim Hovern" },
                       ] as const
                     ).map((item) => {
                       const checked = soundSettings[item.key];

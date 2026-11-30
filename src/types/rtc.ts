@@ -26,6 +26,7 @@ export interface SoundSettings {
   ringtoneEnabled: boolean;
   messageSoundEnabled: boolean;
   callSoundsEnabled: boolean;
+  hoverSoundsEnabled: boolean;
 }
 
 export interface HotkeySettings {
