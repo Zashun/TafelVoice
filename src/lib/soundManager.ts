@@ -216,6 +216,47 @@ class SoundManager {
     this.lastHoverTs = now;
     this.playTone(940, 0.016, 0.022, 0, "sine", 1180);
   }
+
+  /**
+   * Synthesized minigame sound effects routed through the chosen output sink.
+   */
+  playGameEvent(
+    kind: "goal" | "win" | "hit" | "miss" | "drop" | "tick" | "correct" | "bounce"
+  ): void {
+    if (!this.settings.callSoundsEnabled) return;
+    switch (kind) {
+      case "goal":
+        this.playTone(523.25, 0.14, 0.12, 0, "triangle");
+        this.playTone(659.25, 0.14, 0.12, 0.1, "triangle");
+        this.playTone(783.99, 0.25, 0.13, 0.2, "triangle");
+        break;
+      case "win":
+        this.playTone(523.25, 0.13, 0.11, 0, "triangle");
+        this.playTone(659.25, 0.13, 0.11, 0.11, "triangle");
+        this.playTone(783.99, 0.13, 0.11, 0.22, "triangle");
+        this.playTone(1046.5, 0.35, 0.13, 0.34, "triangle");
+        break;
+      case "hit":
+        this.playTone(190, 0.18, 0.13, 0, "sawtooth", 70);
+        break;
+      case "miss":
+        this.playTone(300, 0.12, 0.06, 0, "sine", 180);
+        break;
+      case "drop":
+        this.playTone(360, 0.08, 0.08, 0, "triangle", 220);
+        break;
+      case "bounce":
+        this.playTone(620, 0.04, 0.05, 0, "sine", 420);
+        break;
+      case "tick":
+        this.playTone(880, 0.04, 0.05, 0, "sine");
+        break;
+      case "correct":
+        this.playTone(659.25, 0.1, 0.1, 0, "sine");
+        this.playTone(987.77, 0.18, 0.11, 0.09, "sine");
+        break;
+    }
+  }
 }
 
 export const soundManager = new SoundManager();

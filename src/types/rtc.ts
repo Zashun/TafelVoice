@@ -1,3 +1,5 @@
+import type { GamePacket } from "./games";
+
 export type MediaCallKind = "audio" | "webcam" | "screen";
 
 export type ConnectionType = "lan" | "p2p" | "relay" | "connecting";
@@ -150,6 +152,10 @@ export type ControlMessage =
       clipId: string;
       label: string;
       customAudioDataUrl?: string;
+    }
+  | {
+      type: "game-packet";
+      packet: GamePacket;
     };
 
 export interface RoomStatus {

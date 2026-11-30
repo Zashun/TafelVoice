@@ -1,4 +1,5 @@
 import Peer, { DataConnection, MediaConnection } from "peerjs";
+import type { GamePacket } from "../types/games";
 import {
   AudioProcessingSettings,
   ControlMessage,
@@ -46,6 +47,7 @@ type SoundboardListener = (event: {
   label: string;
   customAudioDataUrl?: string;
 }) => void;
+type GamePacketListener = (fromPeerId: string, packet: GamePacket) => void;
 
 interface RemotePeerRecord {
   peerId: string;
@@ -121,6 +123,7 @@ function createSilentAudioStream(): MediaStream {
 export class TafelRoomManager {
   private listeners = new Set<SnapshotListener>();
   private soundboardListeners = new Set<SoundboardListener>();
+  private gamePacketListeners = new Set<GamePacketListener>();
 
   private peer: Peer | null = null;
   private beaconPeer: Peer | null = null;
@@ -194,6 +197,25 @@ export class TafelRoomManager {
     return () => {
       this.soundboardListeners.delete(listener);
     };
+  }
+
+  onGamePacket(listener: GamePacketListener): () => void {
+    this.gamePacketListeners.add(listener);
+    return () => {
+      this.gamePacketListeners.delete(listener);
+    };
+  }
+
+  sendGamePacket(packet: GamePacket, targetPeerId?: string): void {
+    const msg: ControlMessage = { type: "game-packet", packet };
+    if (targetPeerId) {
+      const target = this.remotes.get(targetPeerId);
+      if (target?.dataConn?.open) {
+        this.sendControl(target.dataConn, msg);
+      }
+      return;
+    }
+    this.broadcastControl(msg);
   }
 
   triggerSoundboard(clip: SoundboardClip): void {
@@ -934,6 +956,11 @@ export class TafelRoomManager {
             customAudioDataUrl: msg.customAudioDataUrl,
           })
         );
+        break;
+      }
+
+      case "game-packet": {
+        this.gamePacketListeners.forEach((fn) => fn(fromPeerId, msg.packet));
         break;
       }
     }

@@ -322,7 +322,7 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.5.0");
+  const [appVersion, setAppVersion] = useState("1.6.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -2492,6 +2492,7 @@ export function App() {
         >
           {mainView === "voice" && activeCall ? (
             <VoiceStageView
+              manager={manager}
               callMeta={activeCall}
               snapshot={snapshot}
               focusedTileId={focusedTileId}

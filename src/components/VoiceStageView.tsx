@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Gamepad2,
   HeadphoneOff,
   Headphones,
   Loader2,
@@ -30,9 +31,10 @@ import {
   X,
 } from "lucide-react";
 import { P2PFileTransferItem } from "../lib/p2pFileTransfer";
-import { RoomSnapshot } from "../lib/roomManager";
+import { RoomSnapshot, TafelRoomManager } from "../lib/roomManager";
 import { BUILTIN_SOUNDBOARD_CLIPS, readAudioFileAsClip } from "../lib/soundboard";
 import { soundManager } from "../lib/soundManager";
+import { GAME_CATALOG, GameId, GameSession } from "../types/games";
 import {
   ScreenShareConfig,
   SoundboardClip,
@@ -47,6 +49,8 @@ import {
 } from "../types/social";
 import { Avatar } from "./Avatar";
 import { ChatPanel } from "./ChatPanel";
+import { ActivitiesLauncherModal } from "./games/ActivitiesLauncherModal";
+import { GameStageView } from "./games/GameStageView";
 import { ParticipantRow } from "./ParticipantRow";
 import { StageTile, VideoTile } from "./VideoTile";
 
@@ -54,6 +58,7 @@ export type CamLayoutMode = "landscape" | "portrait";
 type RightDrawerMode = "participants" | "chat" | "collapsed";
 
 interface VoiceStageViewProps {
+  manager: TafelRoomManager;
   callMeta: ActiveCallMeta;
   snapshot: RoomSnapshot;
   focusedTileId: string | null;
@@ -93,6 +98,7 @@ interface VoiceStageViewProps {
 }
 
 export function VoiceStageView({
+  manager,
   callMeta,
   snapshot,
   focusedTileId,
@@ -135,9 +141,95 @@ export function VoiceStageView({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [soundboardOpen, setSoundboardOpen] = useState(false);
   const [soundboardError, setSoundboardError] = useState<string | null>(null);
+  const [activitiesOpen, setActivitiesOpen] = useState(false);
+  const [gameSession, setGameSession] = useState<GameSession | null>(null);
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const soundClipInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Sync P2P GameSession lifecycle (start / update / queue-spectator / end)
+  useEffect(() => {
+    return manager.onGamePacket((_from, pkt) => {
+      if (pkt.kind === "start-session" || pkt.kind === "update-session") {
+        setGameSession(pkt.session);
+      } else if (pkt.kind === "end-session") {
+        setGameSession(null);
+      } else if (pkt.kind === "queue-spectator") {
+        setGameSession((prev) => {
+          if (!prev || prev.hostPeerId !== snapshot.selfPeerId) return prev;
+          if (prev.queuedSpectators.some((q) => q.peerId === pkt.player.peerId)) return prev;
+          const next: GameSession = {
+            ...prev,
+            queuedSpectators: [...prev.queuedSpectators, pkt.player],
+          };
+          manager.sendGamePacket({ kind: "update-session", session: next });
+          return next;
+        });
+      }
+    });
+  }, [manager, snapshot.selfPeerId]);
+
+  const handleStartGame = (gameId: GameId) => {
+    const selfId = snapshot.selfPeerId;
+    if (!selfId) return;
+    const meta = GAME_CATALOG.find((g) => g.id === gameId);
+    const allPlayers = snapshot.participants.map((p) => ({
+      peerId: p.peerId,
+      displayName: p.displayName.split("#")[0] || p.displayName,
+    }));
+    const players = meta?.category === "duel" ? allPlayers.slice(0, 2) : allPlayers.slice(0, 8);
+    const nextSession: GameSession = {
+      gameId,
+      hostPeerId: selfId,
+      startedAt: Date.now(),
+      players,
+      queuedSpectators: [],
+    };
+    setGameSession(nextSession);
+    manager.sendGamePacket({ kind: "start-session", session: nextSession });
+  };
+
+  const handleExitGame = () => {
+    if (gameSession?.hostPeerId === snapshot.selfPeerId) {
+      manager.sendGamePacket({ kind: "end-session" });
+    }
+    setGameSession(null);
+  };
+
+  const handleQueueSpectator = () => {
+    const selfP = snapshot.participants.find((p) => p.isSelf);
+    if (!selfP || !gameSession) return;
+    manager.sendGamePacket(
+      {
+        kind: "queue-spectator",
+        player: {
+          peerId: selfP.peerId,
+          displayName: selfP.displayName.split("#")[0] || selfP.displayName,
+        },
+      },
+      gameSession.hostPeerId
+    );
+  };
+
+  const handleRequestRematch = () => {
+    setGameSession((prev) => {
+      if (!prev || prev.hostPeerId !== snapshot.selfPeerId) return prev;
+      let nextPlayers = [...prev.players];
+      let nextQueue = [...prev.queuedSpectators];
+      if (nextQueue.length > 0 && nextPlayers.length >= 2) {
+        const incoming = nextQueue.shift()!;
+        nextPlayers = [nextPlayers[0], incoming];
+      }
+      const next: GameSession = {
+        ...prev,
+        startedAt: Date.now(),
+        players: nextPlayers,
+        queuedSpectators: nextQueue,
+      };
+      manager.sendGamePacket({ kind: "update-session", session: next });
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onFsChange = () => {
@@ -448,8 +540,19 @@ export function VoiceStageView({
         </div>
       )}
 
-      {/* Stage + Collapsible Right Sidebar (Participants OR In-Call Chat Drawer) */}
+      {/* Stage (or Active P2P Minigame) + Collapsible Right Sidebar */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
+        {gameSession && snapshot.selfPeerId ? (
+          <GameStageView
+            manager={manager}
+            snapshot={snapshot}
+            session={gameSession}
+            selfPeerId={snapshot.selfPeerId}
+            onExitGame={handleExitGame}
+            onQueueSpectator={handleQueueSpectator}
+            onRequestRematch={handleRequestRematch}
+          />
+        ) : (
         <div
           ref={stageContainerRef}
           className={`relative flex flex-1 flex-col min-w-0 p-4 overflow-hidden ${
@@ -502,6 +605,7 @@ export function VoiceStageView({
             </div>
           )}
         </div>
+        )}
 
         {/* Collapsible Right Drawer: Participants & Diagnostics OR In-Call Chat */}
         {rightDrawer !== "collapsed" && (
@@ -667,6 +771,22 @@ export function VoiceStageView({
             <span className="hidden sm:inline">
               {selfParticipant?.screenStream ? "Stopp" : "Bildschirm teilen"}
             </span>
+          </button>
+
+          {/* Minigames / Activities Launcher Button */}
+          <button
+            type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
+            onClick={() => setActivitiesOpen(true)}
+            title="Aktivitäten & Minigames starten (100 % P2P)"
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium tv-hover-lift ${
+              gameSession
+                ? "bg-indigo-500 text-white hover:bg-indigo-400"
+                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:border-indigo-400/40 hover:bg-white/10"
+            }`}
+          >
+            <Gamepad2 className="h-4 w-4 text-indigo-300" />
+            <span className="hidden lg:inline">Minigames</span>
           </button>
 
           {/* Group Soundboard Button + Popover */}
@@ -835,6 +955,13 @@ export function VoiceStageView({
 
         <div className="hidden xl:block w-28" />
       </footer>
+
+      <ActivitiesLauncherModal
+        open={activitiesOpen}
+        participantCount={snapshot.participants.length}
+        onClose={() => setActivitiesOpen(false)}
+        onStartGame={handleStartGame}
+      />
     </div>
   );
 }
