@@ -1,0 +1,86 @@
+export interface Profile {
+  id: string;
+  username: string;
+  tag: string;
+  avatar_color: string;
+  created_at?: string;
+}
+
+export interface FriendItem {
+  friendshipId: string;
+  profile: Profile;
+  status: "pending" | "accepted";
+  direction: "incoming" | "outgoing";
+}
+
+export interface Group {
+  id: string;
+  name: string;
+  owner_id: string;
+  invite_code: string;
+  voice_channel_name: string;
+  created_at: string;
+}
+
+export interface GroupMember {
+  group_id: string;
+  user_id: string;
+  role: "owner" | "member";
+  profile: Profile;
+}
+
+export interface ChatMessage {
+  id: string;
+  sender_id: string;
+  recipient_id: string | null;
+  group_id: string | null;
+  content: string;
+  created_at: string;
+  sender?: Profile;
+}
+
+export type PresenceStatus = "online" | "in-call" | "offline";
+
+export interface UserPresence {
+  userId: string;
+  username: string;
+  tag: string;
+  avatarColor: string;
+  status: "online" | "in-call";
+  activeVoiceChannelId: string | null;
+  activeVoiceChannelLabel: string | null;
+}
+
+export interface CallSignalPayload {
+  callId: string;
+  roomName: string;
+  roomSecret: string;
+  fromUserId: string;
+  fromUsername: string;
+  fromTag: string;
+  fromAvatarColor: string;
+  toUserId: string;
+}
+
+export interface ActiveCallMeta {
+  kind: "dm" | "group";
+  channelId: string; // "dm:<friendId>" or "group:<groupId>"
+  title: string;
+  subtitle: string;
+  roomName: string;
+  roomSecret: string;
+  groupId?: string;
+  friendProfile?: Profile;
+}
+
+export function formatHandle(profile: Pick<Profile, "username" | "tag">): string {
+  return `${profile.username}#${profile.tag}`;
+}
+
+export function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return name.trim().slice(0, 2).toUpperCase() || "TV";
+}
