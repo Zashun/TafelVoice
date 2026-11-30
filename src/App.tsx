@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { RealtimeChannel, Session } from "@supabase/supabase-js";
@@ -23,6 +24,7 @@ import {
   Users,
   Video,
   Volume2,
+  X,
 } from "lucide-react";
 import { AuthView } from "./components/AuthView";
 import { Avatar } from "./components/Avatar";
@@ -36,8 +38,15 @@ import { ScreenshareSetupModal } from "./components/ScreenshareSetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { VoiceStageView } from "./components/VoiceStageView";
+import { clearGlobalHotkeys, syncGlobalHotkeys } from "./lib/hotkeyManager";
 import { ObsBridge, ObsServerInfo } from "./lib/obsBridge";
+import { P2PFileTransferItem, P2PFileTransferManager } from "./lib/p2pFileTransfer";
 import { RoomSnapshot, TafelRoomManager } from "./lib/roomManager";
+import {
+  loadCustomSoundboardClips,
+  playSoundboardClip,
+  saveCustomSoundboardClips,
+} from "./lib/soundboard";
 import { soundManager } from "./lib/soundManager";
 import {
   acceptFriendRequest,
@@ -54,13 +63,17 @@ import {
   sendDmMessage,
   sendFriendRequestByTag,
   sendGroupMessage,
+  toggleMessageReaction,
 } from "./lib/socialApi";
 import { supabase } from "./lib/supabase";
 import {
   AppTheme,
   AudioProcessingSettings,
+  HotkeySettings,
   ScreenShareConfig,
   SoundSettings,
+  SoundboardClip,
+  SoundboardSettings,
   VideoQualityPreset,
   WebcamBackgroundSettings,
 } from "./types/rtc";
@@ -72,6 +85,7 @@ import {
   Group,
   GroupMember,
   GroupUpgradePayload,
+  ManualStatus,
   PresenceStatus,
   Profile,
   UserPresence,
@@ -87,10 +101,14 @@ interface SavedPrefs {
   audioProcessing: AudioProcessingSettings;
   voiceGateThresholdDb: number;
   soundSettings: SoundSettings;
+  hotkeySettings: HotkeySettings;
+  soundboardSettings: SoundboardSettings;
   webcamQuality: VideoQualityPreset;
   screenConfig: ScreenShareConfig;
   webcamBackground: WebcamBackgroundSettings;
   theme: AppTheme;
+  manualStatus: ManualStatus;
+  customStatusText: string;
 }
 
 function loadPrefs(): SavedPrefs {
@@ -110,6 +128,15 @@ function loadPrefs(): SavedPrefs {
       messageSoundEnabled: true,
       callSoundsEnabled: true,
     },
+    hotkeySettings: {
+      toggleMuteHotkey: null,
+      pushToTalkHotkey: null,
+      pushToTalkEnabled: false,
+    },
+    soundboardSettings: {
+      volume: 75,
+      muted: false,
+    },
     webcamQuality: "1080p30",
     screenConfig: {
       resolution: "source",
@@ -121,6 +148,8 @@ function loadPrefs(): SavedPrefs {
       customImageDataUrl: null,
     },
     theme: "modern-dark",
+    manualStatus: "online",
+    customStatusText: "",
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -136,6 +165,14 @@ function loadPrefs(): SavedPrefs {
       soundSettings: {
         ...defaults.soundSettings,
         ...(parsed.soundSettings || {}),
+      },
+      hotkeySettings: {
+        ...defaults.hotkeySettings,
+        ...(parsed.hotkeySettings || {}),
+      },
+      soundboardSettings: {
+        ...defaults.soundboardSettings,
+        ...(parsed.soundboardSettings || {}),
       },
       screenConfig: {
         ...defaults.screenConfig,
@@ -165,6 +202,12 @@ export function App() {
   }
   const manager = managerRef.current;
 
+  const fileTransferRef = useRef<P2PFileTransferManager | null>(null);
+  if (!fileTransferRef.current) {
+    fileTransferRef.current = new P2PFileTransferManager();
+  }
+  const fileTransfer = fileTransferRef.current;
+
   // Auth & Profile
   const [authReady, setAuthReady] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
@@ -186,8 +229,16 @@ export function App() {
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
   const [screenshareModalOpen, setScreenshareModalOpen] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [copiedHandle, setCopiedHandle] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // P2P File Transfers, Soundboard & Hotkeys
+  const [transfers, setTransfers] = useState<P2PFileTransferItem[]>([]);
+  const [customSoundboardClips, setCustomSoundboardClips] = useState<SoundboardClip[]>(
+    loadCustomSoundboardClips
+  );
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
 
   // Unread message badges
   const [unreadDmCounts, setUnreadDmCounts] = useState<Record<string, number>>({});
@@ -244,7 +295,7 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.3.0");
+  const [appVersion, setAppVersion] = useState("1.4.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -261,10 +312,79 @@ export function App() {
     document.documentElement.setAttribute("data-theme", prefs.theme);
   }, [prefs.theme]);
 
-  // Configure SoundManager (master volume, toggles, output sink)
+  // Configure SoundManager (master volume, toggles, output sink, DND suppression)
   useEffect(() => {
-    soundManager.configure(prefs.soundSettings, prefs.outputId);
-  }, [prefs.soundSettings, prefs.outputId]);
+    soundManager.configure(
+      prefs.soundSettings,
+      prefs.outputId,
+      prefs.manualStatus === "dnd"
+    );
+  }, [prefs.soundSettings, prefs.outputId, prefs.manualStatus]);
+
+  // Listen for System Tray "Mikrofon stummschalten" event
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    let unlisten: (() => void) | null = null;
+    listen("tray-toggle-mute", () => {
+      manager.toggleMute();
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [isTauriRuntime, manager]);
+
+  // Sync Global OS Hotkeys (Toggle Mute & Push-to-Talk in games)
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    let cancelled = false;
+    syncGlobalHotkeys(prefs.hotkeySettings, {
+      onToggleMute: () => {
+        manager.toggleMute();
+      },
+      onPushToTalkChange: (pressed) => {
+        manager.setMuted(!pressed, true);
+      },
+    }).then((err) => {
+      if (!cancelled) setHotkeyError(err);
+    });
+    return () => {
+      cancelled = true;
+      clearGlobalHotkeys();
+    };
+  }, [isTauriRuntime, prefs.hotkeySettings, manager]);
+
+  // Subscribe to P2P File Transfers & Soundboard events
+  useEffect(() => {
+    const unsubFiles = fileTransfer.subscribe(setTransfers);
+    const unsubSb = manager.onSoundboard((ev) => {
+      playSoundboardClip(
+        ev.clipId,
+        ev.customAudioDataUrl,
+        prefsRef.current.soundboardSettings,
+        prefsRef.current.outputId
+      ).catch(() => {});
+      setCallToast(`🔊 ${ev.senderName} spielt: ${ev.label}`);
+      window.setTimeout(() => setCallToast(null), 2600);
+    });
+    return () => {
+      unsubFiles();
+      unsubSb();
+      fileTransfer.stop();
+    };
+  }, [fileTransfer, manager]);
+
+  // Start P2P File Transfer Peer when signed in
+  useEffect(() => {
+    if (profile?.id) {
+      fileTransfer.start(profile.id);
+    } else {
+      fileTransfer.stop();
+    }
+  }, [profile?.id, fileTransfer]);
 
   // Start local OBS WebRTC bridge when running in Tauri desktop app
   useEffect(() => {
@@ -706,7 +826,9 @@ export function App() {
             tag: profile.tag,
             avatarColor: profile.avatar_color,
             avatarUrl: profile.avatar_url || null,
-            status: activeCall ? "in-call" : "online",
+            status: activeCall ? "in-call" : prefsRef.current.manualStatus,
+            manualStatus: prefsRef.current.manualStatus,
+            statusText: prefsRef.current.customStatusText.trim() || null,
             activeVoiceChannelId: activeCall?.channelId || null,
             activeVoiceChannelLabel: activeCall?.title || null,
           } satisfies UserPresence);
@@ -864,7 +986,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.id]);
 
-  // Keep messages realtime callback fresh when active conversation changes
+  // Keep messages & reactions realtime callback fresh when active conversation changes
   useEffect(() => {
     if (!profile) return;
     const msgChannel = supabase
@@ -872,6 +994,13 @@ export function App() {
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
+        () => {
+          reloadMessages();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "message_reactions" },
         () => {
           reloadMessages();
         }
@@ -901,7 +1030,7 @@ export function App() {
     }
   }, [activeNav, mainView, selectedDmFriendId]);
 
-  // Re-track Presence whenever activeCall changes (Online <-> Im Call + Voice Channel)
+  // Re-track Presence whenever activeCall, manualStatus, or customStatusText changes
   useEffect(() => {
     if (!profile || !presenceChannelRef.current) return;
     presenceChannelRef.current
@@ -911,12 +1040,14 @@ export function App() {
         tag: profile.tag,
         avatarColor: profile.avatar_color,
         avatarUrl: profile.avatar_url || null,
-        status: activeCall ? "in-call" : "online",
+        status: activeCall ? "in-call" : prefs.manualStatus,
+        manualStatus: prefs.manualStatus,
+        statusText: prefs.customStatusText.trim() || null,
         activeVoiceChannelId: activeCall?.channelId || null,
         activeVoiceChannelLabel: activeCall?.title || null,
       } satisfies UserPresence)
       .catch(() => {});
-  }, [profile, activeCall]);
+  }, [profile, activeCall, prefs.manualStatus, prefs.customStatusText]);
 
   // Initiate 1-on-1 Ringing Call (Audio or Video) to an online friend
   const handleCallFriend = useCallback(
@@ -1209,6 +1340,57 @@ export function App() {
     const p = presenceMap.get(userId);
     return p ? p.status : "offline";
   };
+
+  const handleToggleReaction = useCallback(
+    async (messageId: string, emoji: string, alreadyReacted: boolean) => {
+      if (!profile) return;
+      await toggleMessageReaction(messageId, profile.id, emoji, alreadyReacted);
+      await reloadMessages();
+    },
+    [profile, reloadMessages]
+  );
+
+  const handleSendFileToCurrentChat = useCallback(
+    async (file: File) => {
+      if (!profile) return;
+      if (activeNav !== "dm" && activeGroup) {
+        const onlineMemberIds = groupMembers
+          .filter((m) => m.user_id !== profile.id && getStatus(m.user_id) !== "offline")
+          .map((m) => m.user_id);
+        await fileTransfer.sendFileToUsers({
+          file,
+          chatKey: `group:${activeGroup.id}`,
+          isGroup: true,
+          groupId: activeGroup.id,
+          sender: profile,
+          targetUserIds: onlineMemberIds,
+        });
+      } else if (activeNav === "dm" && selectedDmFriend) {
+        const targetIds =
+          getStatus(selectedDmFriend.id) !== "offline" ? [selectedDmFriend.id] : [];
+        await fileTransfer.sendFileToUsers({
+          file,
+          chatKey: `dm:${selectedDmFriend.id}`,
+          isGroup: false,
+          sender: profile,
+          targetUserIds: targetIds,
+        });
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profile, activeNav, activeGroup, groupMembers, selectedDmFriend, presenceMap, fileTransfer]
+  );
+
+  const activeChatTransfers = useMemo(() => {
+    const key =
+      activeNav !== "dm" && activeGroup
+        ? `group:${activeGroup.id}`
+        : activeNav === "dm" && selectedDmFriend
+          ? `dm:${selectedDmFriend.id}`
+          : null;
+    if (!key) return [];
+    return transfers.filter((t) => t.chatKey === key);
+  }, [transfers, activeNav, activeGroup, selectedDmFriend]);
 
   const getVoiceOccupants = (channelId: string): UserPresence[] => {
     return Array.from(presenceMap.values()).filter(
@@ -1523,6 +1705,7 @@ export function App() {
 
                 {acceptedFriends.map((item) => {
                   const status = getStatus(item.profile.id);
+                  const presence = presenceMap.get(item.profile.id);
                   const isSelected =
                     mainView === "chat" && selectedDmFriendId === item.profile.id;
                   const unread = unreadDmCounts[item.profile.id] || 0;
@@ -1557,7 +1740,11 @@ export function App() {
                                 ? "bg-indigo-400"
                                 : status === "online"
                                   ? "bg-emerald-400"
-                                  : "bg-zinc-600"
+                                  : status === "away"
+                                    ? "bg-amber-400"
+                                    : status === "dnd"
+                                      ? "bg-rose-500"
+                                      : "bg-zinc-600"
                             }`}
                           />
                         </div>
@@ -1575,9 +1762,15 @@ export function App() {
                           <div className="truncate text-[10px] text-zinc-500">
                             {status === "in-call"
                               ? "Im Call"
-                              : status === "online"
-                                ? "Online"
-                                : "Offline"}
+                              : presence?.statusText
+                                ? presence.statusText
+                                : status === "online"
+                                  ? "Online"
+                                  : status === "away"
+                                    ? "Abwesend"
+                                    : status === "dnd"
+                                      ? "Bitte nicht stören"
+                                      : "Offline"}
                           </div>
                         </div>
                       </button>
@@ -1802,16 +1995,108 @@ export function App() {
             </div>
           )}
 
-          {/* Enlarged Discord-Style Bottom-Left User Profile Dock */}
-          <div className="shrink-0 border-t border-white/[0.08] bg-[#0b0d13] px-3 py-3 space-y-2.5">
+          {/* Enlarged Discord-Style Bottom-Left User Profile Dock + Manual Status Popover */}
+          <div className="relative shrink-0 border-t border-white/[0.08] bg-[#0b0d13] px-3 py-3 space-y-2.5">
+            {statusMenuOpen && (
+              <div className="absolute bottom-full left-2 right-2 mb-2 z-50 rounded-2xl border border-white/10 bg-[#151924] p-3.5 shadow-2xl space-y-3">
+                <div className="flex items-center justify-between border-b border-white/[0.07] pb-2">
+                  <span className="text-xs font-semibold text-white">Status & Aktivität</span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusMenuOpen(false)}
+                    className="rounded p-0.5 text-zinc-400 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  {(
+                    [
+                      { id: "online", label: "Online", dot: "bg-emerald-400" },
+                      { id: "away", label: "Abwesend", dot: "bg-amber-400" },
+                      {
+                        id: "dnd",
+                        label: "Bitte nicht stören",
+                        sub: "Stummt Klingel- & Nachrichtentöne",
+                        dot: "bg-rose-500",
+                      },
+                    ] as Array<{ id: ManualStatus; label: string; sub?: string; dot: string }>
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setPrefs((p) => ({ ...p, manualStatus: st.id }))}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition-colors ${
+                        prefs.manualStatus === st.id
+                          ? "bg-indigo-500/20 text-white"
+                          : "text-zinc-300 hover:bg-white/[0.05]"
+                      }`}
+                    >
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${st.dot}`} />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium">{st.label}</div>
+                        {st.sub && <div className="text-[10px] text-zinc-400">{st.sub}</div>}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Spielt gerade / Status-Text
+                  </label>
+                  <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0d0f14] px-2.5 py-1.5">
+                    <input
+                      type="text"
+                      value={prefs.customStatusText}
+                      onChange={(e) =>
+                        setPrefs((p) => ({ ...p, customStatusText: e.target.value }))
+                      }
+                      placeholder="z. B. Zockt Enshrouded…"
+                      maxLength={60}
+                      className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-zinc-600 focus:outline-none"
+                    />
+                    {prefs.customStatusText && (
+                      <button
+                        type="button"
+                        onClick={() => setPrefs((p) => ({ ...p, customStatusText: "" }))}
+                        className="text-zinc-500 hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(formatHandle(profile)).catch(() => {});
+                    setCopiedHandle(true);
+                    window.setTimeout(() => setCopiedHandle(false), 1800);
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                >
+                  {copiedHandle ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span className="text-emerald-400">Name#Tag kopiert!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>{formatHandle(profile)} kopieren</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(formatHandle(profile)).catch(() => {});
-                setCopiedHandle(true);
-                window.setTimeout(() => setCopiedHandle(false), 1800);
-              }}
-              title="Klicken zum Kopieren deines Name#Tag"
+              onClick={() => setStatusMenuOpen((v) => !v)}
+              title="Klicken für Status, Aktivität & Name#Tag"
               className="flex w-full items-center gap-3 rounded-xl bg-white/[0.03] px-2.5 py-2 text-left hover:bg-white/[0.07] transition-colors"
             >
               <div className="relative shrink-0">
@@ -1824,7 +2109,13 @@ export function App() {
                 />
                 <span
                   className={`absolute -right-0.5 -bottom-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#0b0d13] ${
-                    activeCall ? "bg-indigo-400" : "bg-emerald-400"
+                    activeCall
+                      ? "bg-indigo-400"
+                      : prefs.manualStatus === "online"
+                        ? "bg-emerald-400"
+                        : prefs.manualStatus === "away"
+                          ? "bg-amber-400"
+                          : "bg-rose-500"
                   }`}
                 />
               </div>
@@ -1832,11 +2123,13 @@ export function App() {
                 <div className="truncate text-[15px] font-bold leading-tight text-white">
                   {profile.username}
                 </div>
-                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs font-semibold text-indigo-300">
-                  {copiedHandle ? (
-                    <span className="text-emerald-400">Name#Tag kopiert!</span>
+                <div className="mt-0.5 truncate text-xs text-zinc-400">
+                  {prefs.customStatusText.trim() ? (
+                    <span className="text-indigo-300">{prefs.customStatusText.trim()}</span>
                   ) : (
-                    <span>#{profile.tag}</span>
+                    <span className="font-mono font-semibold text-indigo-300">
+                      #{profile.tag}
+                    </span>
                   )}
                 </div>
               </div>
@@ -1916,6 +2209,26 @@ export function App() {
               webcamQuality={prefs.webcamQuality}
               screenConfig={prefs.screenConfig}
               hasUpdateAvailable={Boolean(availableUpdate)}
+              soundboardSettings={prefs.soundboardSettings}
+              customSoundboardClips={customSoundboardClips}
+              onTriggerSoundboard={(clip) => manager.triggerSoundboard(clip)}
+              onChangeSoundboardSettings={(soundboardSettings) =>
+                setPrefs((p) => ({ ...p, soundboardSettings }))
+              }
+              onAddCustomSoundboardClip={(clip) => {
+                setCustomSoundboardClips((prev) => {
+                  const next = [...prev, clip];
+                  saveCustomSoundboardClips(next);
+                  return next;
+                });
+              }}
+              onRemoveCustomSoundboardClip={(clipId) => {
+                setCustomSoundboardClips((prev) => {
+                  const next = prev.filter((c) => c.id !== clipId);
+                  saveCustomSoundboardClips(next);
+                  return next;
+                });
+              }}
               onlineInvitableFriends={onlineInvitableFriends}
               addingFriendToCall={addingFriendToCall}
               chatMessages={callChatMessages}
@@ -1944,14 +2257,17 @@ export function App() {
               groupDescription={activeGroup.description}
               groupAccentColor={activeGroup.accent_color}
               messages={messages}
+              transfers={activeChatTransfers}
               loading={loadingMessages}
               myUserId={profile.id}
-              onSendMessage={async (text) => {
-                const msg = await sendGroupMessage(profile.id, activeGroup.id, text);
+              onSendMessage={async (text, replyToId) => {
+                const msg = await sendGroupMessage(profile.id, activeGroup.id, text, replyToId);
                 setMessages((prev) =>
                   prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
                 );
               }}
+              onToggleReaction={handleToggleReaction}
+              onSendFile={handleSendFileToCurrentChat}
               onJoinGroupVoice={() => handleJoinGroupVoice(activeGroup)}
               isInThisVoice={activeCall?.groupId === activeGroup.id}
             />
@@ -1960,23 +2276,31 @@ export function App() {
               mode="dm"
               title={selectedDmFriend.username}
               subtitle={`#${selectedDmFriend.tag} · ${
-                getStatus(selectedDmFriend.id) === "in-call"
+                presenceMap.get(selectedDmFriend.id)?.statusText ||
+                (getStatus(selectedDmFriend.id) === "in-call"
                   ? "Im Call"
                   : getStatus(selectedDmFriend.id) === "online"
                     ? "Online"
-                    : "Offline"
+                    : getStatus(selectedDmFriend.id) === "away"
+                      ? "Abwesend"
+                      : getStatus(selectedDmFriend.id) === "dnd"
+                        ? "Bitte nicht stören"
+                        : "Offline")
               }`}
               messages={messages}
+              transfers={activeChatTransfers}
               loading={loadingMessages}
               myUserId={profile.id}
               dmFriend={selectedDmFriend}
               dmFriendStatus={getStatus(selectedDmFriend.id)}
-              onSendMessage={async (text) => {
-                const msg = await sendDmMessage(profile.id, selectedDmFriend.id, text);
+              onSendMessage={async (text, replyToId) => {
+                const msg = await sendDmMessage(profile.id, selectedDmFriend.id, text, replyToId);
                 setMessages((prev) =>
                   prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
                 );
               }}
+              onToggleReaction={handleToggleReaction}
+              onSendFile={handleSendFileToCurrentChat}
               onCallFriend={handleCallFriend}
             />
           ) : (
@@ -2074,6 +2398,8 @@ export function App() {
         audioProcessing={prefs.audioProcessing}
         voiceGateThresholdDb={prefs.voiceGateThresholdDb}
         soundSettings={prefs.soundSettings}
+        hotkeySettings={prefs.hotkeySettings}
+        hotkeyError={hotkeyError}
         webcamQuality={prefs.webcamQuality}
         webcamBackground={prefs.webcamBackground}
         theme={prefs.theme}
@@ -2090,6 +2416,9 @@ export function App() {
         onChangeVoiceGateThreshold={handleChangeVoiceGateThreshold}
         onChangeSoundSettings={(soundSettings) =>
           setPrefs((p) => ({ ...p, soundSettings }))
+        }
+        onChangeHotkeySettings={(hotkeySettings) =>
+          setPrefs((p) => ({ ...p, hotkeySettings }))
         }
         onChangeWebcamQuality={(webcamQuality) => {
           setPrefs((p) => ({ ...p, webcamQuality }));

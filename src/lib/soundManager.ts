@@ -10,13 +10,18 @@ class SoundManager {
   };
 
   private outputDeviceId = "default";
+  private isDnd = false;
   private ringInterval: number | null = null;
   private sinkAudioEl: HTMLAudioElement | null = null;
   private sinkDestination: MediaStreamAudioDestinationNode | null = null;
   private useSinkRouting = false;
 
-  configure(settings: SoundSettings, outputDeviceId: string): void {
+  configure(settings: SoundSettings, outputDeviceId: string, isDnd = false): void {
     this.settings = { ...settings };
+    this.isDnd = isDnd;
+    if (isDnd) {
+      this.stopRing();
+    }
     if (this.outputDeviceId !== outputDeviceId) {
       this.outputDeviceId = outputDeviceId;
       this.updateOutputSink(outputDeviceId).catch(() => {});
@@ -116,7 +121,7 @@ class SoundManager {
 
   startIncomingRing(): void {
     this.stopRing();
-    if (!this.settings.ringtoneEnabled) return;
+    if (!this.settings.ringtoneEnabled || this.isDnd) return;
 
     const pattern = () => {
       if (!this.settings.ringtoneEnabled) {
@@ -158,7 +163,7 @@ class SoundManager {
   }
 
   playMessageReceived(): void {
-    if (!this.settings.messageSoundEnabled) return;
+    if (!this.settings.messageSoundEnabled || this.isDnd) return;
     this.playTone(880, 0.075, 0.075, 0, "sine");
     this.playTone(1174.66, 0.12, 0.08, 0.07, "sine");
   }

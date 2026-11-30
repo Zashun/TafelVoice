@@ -8,6 +8,7 @@ import {
   Headphones,
   Image as ImageIcon,
   Info,
+  Keyboard,
   Loader2,
   Mic,
   Palette,
@@ -32,13 +33,15 @@ import {
   getTrackVideoInfo,
 } from "../lib/audioEngine";
 import { WebcamBackgroundProcessor } from "../lib/backgroundProcessor";
-import { uploadAvatarImage } from "../lib/imageUpload";
+import { formatKeyboardEventToAccelerator } from "../lib/hotkeyManager";
+import { uploadAvatarBlob } from "../lib/imageUpload";
 import { ObsServerInfo } from "../lib/obsBridge";
 import { updateOwnAvatar } from "../lib/socialApi";
 import { soundManager } from "../lib/soundManager";
 import {
   AppTheme,
   AudioProcessingSettings,
+  HotkeySettings,
   SoundSettings,
   VIDEO_QUALITY_PRESETS,
   VideoQualityPreset,
@@ -47,6 +50,7 @@ import {
 } from "../types/rtc";
 import { Profile, formatHandle } from "../types/social";
 import { Avatar } from "./Avatar";
+import { ImageCropModal } from "./ImageCropModal";
 
 type SettingsTab = "audio" | "video" | "appearance" | "obs" | "updates";
 
@@ -65,6 +69,8 @@ interface SettingsModalProps {
   audioProcessing: AudioProcessingSettings;
   voiceGateThresholdDb: number;
   soundSettings: SoundSettings;
+  hotkeySettings: HotkeySettings;
+  hotkeyError: string | null;
   webcamQuality: VideoQualityPreset;
   webcamBackground: WebcamBackgroundSettings;
   theme: AppTheme;
@@ -80,6 +86,7 @@ interface SettingsModalProps {
   onChangeAudioProcessing: (next: AudioProcessingSettings) => void;
   onChangeVoiceGateThreshold: (db: number) => void;
   onChangeSoundSettings: (next: SoundSettings) => void;
+  onChangeHotkeySettings: (next: HotkeySettings) => void;
   onChangeWebcamQuality: (preset: VideoQualityPreset) => void;
   onChangeWebcamBackground: (next: WebcamBackgroundSettings) => void;
   onChangeTheme: (theme: AppTheme) => void;
@@ -135,6 +142,8 @@ export function SettingsModal({
   audioProcessing,
   voiceGateThresholdDb,
   soundSettings,
+  hotkeySettings,
+  hotkeyError,
   webcamQuality,
   webcamBackground,
   theme,
@@ -150,6 +159,7 @@ export function SettingsModal({
   onChangeAudioProcessing,
   onChangeVoiceGateThreshold,
   onChangeSoundSettings,
+  onChangeHotkeySettings,
   onChangeWebcamQuality,
   onChangeWebcamBackground,
   onChangeTheme,
@@ -179,11 +189,41 @@ export function SettingsModal({
   const previewBgProcessorRef = useRef<WebcamBackgroundProcessor | null>(null);
   const previewCamIdRef = useRef<string>(selectedCamId);
 
-  // Avatar upload state
+  // Avatar upload + cropper state
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [cropAvatarFile, setCropAvatarFile] = useState<File | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const bgImageInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Hotkey recorder state
+  const [recordingHotkey, setRecordingHotkey] = useState<"mute" | "ptt" | null>(null);
+
+  useEffect(() => {
+    if (!recordingHotkey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingHotkey(null);
+        return;
+      }
+      const acc = formatKeyboardEventToAccelerator(e);
+      if (!acc) return;
+      if (recordingHotkey === "mute") {
+        onChangeHotkeySettings({ ...hotkeySettings, toggleMuteHotkey: acc });
+      } else {
+        onChangeHotkeySettings({
+          ...hotkeySettings,
+          pushToTalkHotkey: acc,
+          pushToTalkEnabled: true,
+        });
+      }
+      setRecordingHotkey(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recordingHotkey, hotkeySettings, onChangeHotkeySettings]);
 
   // OBS copy feedback
   const [copiedObsKey, setCopiedObsKey] = useState<string | null>(null);
@@ -432,20 +472,26 @@ export function SettingsModal({
   const camSavedMissing =
     selectedCamId !== "default" && !filteredVideoInputs.some((d) => d.deviceId === selectedCamId);
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setAvatarError(null);
+    setCropAvatarFile(file);
+    e.target.value = "";
+  };
+
+  const handleAvatarCropConfirm = async (blob: Blob, contentType: string, ext: string) => {
+    setCropAvatarFile(null);
+    setAvatarError(null);
     setUploadingAvatar(true);
     try {
-      const url = await uploadAvatarImage("users", profile.id, file);
+      const url = await uploadAvatarBlob("users", profile.id, blob, contentType, ext);
       const updated = await updateOwnAvatar(profile.id, url);
       onProfileUpdated(updated);
     } catch (err) {
       setAvatarError(err instanceof Error ? err.message : "Profilbild-Upload fehlgeschlagen.");
     } finally {
       setUploadingAvatar(false);
-      e.target.value = "";
     }
   };
 
@@ -804,6 +850,135 @@ export function SettingsModal({
                       onChange={(e) => onChangeVoiceGateThreshold(Number(e.target.value))}
                       className="tv-slider w-full"
                     />
+                  </div>
+                </div>
+
+                {/* Global Hotkeys (In-Game Toggle Mute & Push-to-Talk) */}
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-4 space-y-3">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-200">
+                      <Keyboard className="h-3.5 w-3.5 text-indigo-400" />
+                      Globale Hotkeys (auch im Vollbildspiel)
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Klicke auf „Aufnehmen“ und drücke eine Taste oder Kombination (z. B. F9 oder
+                      Ctrl+Shift+M). Mit Esc abbrechen.
+                    </p>
+                  </div>
+
+                  {hotkeyError && <p className="text-xs text-rose-400">{hotkeyError}</p>}
+
+                  <div className="space-y-2">
+                    {/* Toggle Mute Hotkey */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0d0f14]/80 px-3 py-2.5">
+                      <div>
+                        <div className="text-xs font-medium text-zinc-200">
+                          Mikrofon stummschalten (Toggle Mute)
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Schaltet dein Mikrofon global stumm/laut inkl. Audio-Feedback
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRecordingHotkey((cur) => (cur === "mute" ? null : "mute"))
+                          }
+                          className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
+                            recordingHotkey === "mute"
+                              ? "border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse"
+                              : "border-white/10 bg-[#151924] text-zinc-200 hover:bg-white/10"
+                          }`}
+                        >
+                          {recordingHotkey === "mute"
+                            ? "Taste drücken…"
+                            : hotkeySettings.toggleMuteHotkey || "Nicht belegt"}
+                        </button>
+                        {hotkeySettings.toggleMuteHotkey && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeHotkeySettings({
+                                ...hotkeySettings,
+                                toggleMuteHotkey: null,
+                              })
+                            }
+                            title="Belegung löschen"
+                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Push-to-Talk Hotkey */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0d0f14]/80 px-3 py-2.5">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-zinc-200">
+                            Push-to-Talk (Taste gedrückt halten)
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={hotkeySettings.pushToTalkEnabled}
+                            onClick={() =>
+                              onChangeHotkeySettings({
+                                ...hotkeySettings,
+                                pushToTalkEnabled: !hotkeySettings.pushToTalkEnabled,
+                              })
+                            }
+                            className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors ${
+                              hotkeySettings.pushToTalkEnabled ? "bg-indigo-500" : "bg-zinc-700"
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                                hotkeySettings.pushToTalkEnabled ? "translate-x-4" : "translate-x-0.5"
+                              }`}
+                            />
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Aktiviert dein Mikrofon nur solange die Taste gehalten wird
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRecordingHotkey((cur) => (cur === "ptt" ? null : "ptt"))
+                          }
+                          className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold transition-colors ${
+                            recordingHotkey === "ptt"
+                              ? "border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse"
+                              : "border-white/10 bg-[#151924] text-zinc-200 hover:bg-white/10"
+                          }`}
+                        >
+                          {recordingHotkey === "ptt"
+                            ? "Taste drücken…"
+                            : hotkeySettings.pushToTalkHotkey || "Nicht belegt"}
+                        </button>
+                        {hotkeySettings.pushToTalkHotkey && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeHotkeySettings({
+                                ...hotkeySettings,
+                                pushToTalkHotkey: null,
+                                pushToTalkEnabled: false,
+                              })
+                            }
+                            title="Belegung löschen"
+                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -1338,6 +1513,14 @@ export function SettingsModal({
           </div>
         </div>
       </div>
+
+      <ImageCropModal
+        file={cropAvatarFile}
+        shape="circle"
+        title="Profilbild zuschneiden"
+        onCancel={() => setCropAvatarFile(null)}
+        onConfirm={handleAvatarCropConfirm}
+      />
     </div>
   );
 }

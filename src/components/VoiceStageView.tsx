@@ -13,22 +13,33 @@ import {
   Minimize,
   Monitor,
   MonitorOff,
+  Music,
   PhoneOff,
+  Plus,
   RectangleHorizontal,
   RectangleVertical,
   Send,
   Sliders,
   Sparkles,
+  Trash2,
   UserPlus,
   Users,
   Video,
   VideoOff,
   Volume2,
+  VolumeX,
   Wifi,
   X,
 } from "lucide-react";
 import { RoomSnapshot } from "../lib/roomManager";
-import { ScreenShareConfig, VIDEO_QUALITY_PRESETS, VideoQualityPreset } from "../types/rtc";
+import { BUILTIN_SOUNDBOARD_CLIPS, readAudioFileAsClip } from "../lib/soundboard";
+import {
+  ScreenShareConfig,
+  SoundboardClip,
+  SoundboardSettings,
+  VIDEO_QUALITY_PRESETS,
+  VideoQualityPreset,
+} from "../types/rtc";
 import {
   ActiveCallMeta,
   ChatMessage,
@@ -50,6 +61,12 @@ interface VoiceStageViewProps {
   webcamQuality: VideoQualityPreset;
   screenConfig: ScreenShareConfig;
   hasUpdateAvailable?: boolean;
+  soundboardSettings: SoundboardSettings;
+  customSoundboardClips: SoundboardClip[];
+  onTriggerSoundboard: (clip: SoundboardClip) => void;
+  onChangeSoundboardSettings: (next: SoundboardSettings) => void;
+  onAddCustomSoundboardClip: (clip: SoundboardClip) => void;
+  onRemoveCustomSoundboardClip: (clipId: string) => void;
   onlineInvitableFriends: Profile[];
   addingFriendToCall: boolean;
   chatMessages: ChatMessage[];
@@ -86,6 +103,12 @@ export function VoiceStageView({
   webcamQuality,
   screenConfig,
   hasUpdateAvailable = false,
+  soundboardSettings,
+  customSoundboardClips,
+  onTriggerSoundboard,
+  onChangeSoundboardSettings,
+  onAddCustomSoundboardClip,
+  onRemoveCustomSoundboardClip,
   onlineInvitableFriends,
   addingFriendToCall,
   chatMessages,
@@ -108,11 +131,14 @@ export function VoiceStageView({
   const [rightDrawer, setRightDrawer] = useState<RightDrawerMode>("participants");
   const [isStageFullscreen, setIsStageFullscreen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [soundboardOpen, setSoundboardOpen] = useState(false);
+  const [soundboardError, setSoundboardError] = useState<string | null>(null);
   const [chatDraft, setChatDraft] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
+  const soundClipInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -740,6 +766,147 @@ export function VoiceStageView({
               {selfParticipant?.screenStream ? "Stopp" : "Bildschirm teilen"}
             </span>
           </button>
+
+          {/* Group Soundboard Button + Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setSoundboardOpen((v) => !v)}
+              title="Gruppen-Soundboard öffnen"
+              className={`flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
+                soundboardOpen
+                  ? "bg-amber-500/25 text-amber-200 border border-amber-500/40"
+                  : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
+              }`}
+            >
+              <Music className="h-4 w-4 text-amber-400" />
+              <span className="hidden lg:inline">Soundboard</span>
+            </button>
+
+            {soundboardOpen && (
+              <div className="absolute bottom-13 right-0 z-50 w-80 rounded-2xl border border-white/10 bg-[#151924] p-3.5 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-white/[0.07] pb-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                    <Music className="h-4 w-4 text-amber-400" />
+                    <span>Gruppen-Soundboard</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      ref={soundClipInputRef}
+                      type="file"
+                      accept="audio/mpeg,audio/wav,audio/ogg,.mp3,.wav,.ogg"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file) return;
+                        setSoundboardError(null);
+                        try {
+                          const clip = await readAudioFileAsClip(file);
+                          onAddCustomSoundboardClip(clip);
+                        } catch (err) {
+                          setSoundboardError(
+                            err instanceof Error ? err.message : "Clip konnte nicht geladen werden"
+                          );
+                        }
+                      }}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => soundClipInputRef.current?.click()}
+                      title="Eigenen Clip hinzufügen (MP3/WAV/OGG)"
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/20 px-2 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/30"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Clip</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSoundboardOpen(false)}
+                      className="rounded p-1 text-zinc-400 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {soundboardError && (
+                  <p className="mt-2 text-[11px] text-rose-400">{soundboardError}</p>
+                )}
+
+                <div className="mt-2.5 grid max-h-52 grid-cols-2 gap-1.5 overflow-y-auto">
+                  {[...BUILTIN_SOUNDBOARD_CLIPS, ...customSoundboardClips].map((clip) => (
+                    <div
+                      key={clip.id}
+                      className="group relative flex items-center rounded-xl border border-white/[0.08] bg-[#0d0f14] hover:border-amber-400/50 hover:bg-amber-500/10 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onTriggerSoundboard(clip)}
+                        className="flex flex-1 items-center gap-1.5 px-2.5 py-2 text-left text-xs font-medium text-zinc-100 min-w-0"
+                      >
+                        <span className="shrink-0">{clip.emoji}</span>
+                        <span className="truncate">{clip.label}</span>
+                      </button>
+                      {!clip.builtin && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveCustomSoundboardClip(clip.id)}
+                          title="Clip entfernen"
+                          className="mr-1 rounded p-1 text-zinc-500 opacity-0 group-hover:opacity-100 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Per-user Soundboard Volume & Mute */}
+                <div className="mt-3 flex items-center gap-2 border-t border-white/[0.07] pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeSoundboardSettings({
+                        ...soundboardSettings,
+                        muted: !soundboardSettings.muted,
+                      })
+                    }
+                    title={soundboardSettings.muted ? "Soundboard entstummen" : "Soundboard stummschalten"}
+                    className={`rounded-lg p-1.5 ${
+                      soundboardSettings.muted
+                        ? "bg-rose-500/20 text-rose-400"
+                        : "bg-white/[0.06] text-zinc-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {soundboardSettings.muted ? (
+                      <VolumeX className="h-3.5 w-3.5" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={soundboardSettings.muted ? 0 : soundboardSettings.volume}
+                    onChange={(e) =>
+                      onChangeSoundboardSettings({
+                        volume: Number(e.target.value),
+                        muted: false,
+                      })
+                    }
+                    className="tv-slider flex-1"
+                    aria-label="Soundboard Lautstärke"
+                  />
+                  <span className="w-9 text-right font-mono text-[11px] text-zinc-400">
+                    {soundboardSettings.muted ? "Aus" : `${soundboardSettings.volume}%`}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

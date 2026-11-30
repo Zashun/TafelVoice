@@ -7,6 +7,7 @@ import {
   RoomStatus,
   RosterEntry,
   ScreenShareConfig,
+  SoundboardClip,
   VIDEO_QUALITY_PRESETS,
   VideoQualityPreset,
   WebcamBackgroundSettings,
@@ -39,6 +40,12 @@ export interface RoomSnapshot {
 }
 
 type SnapshotListener = (snapshot: RoomSnapshot) => void;
+type SoundboardListener = (event: {
+  senderName: string;
+  clipId: string;
+  label: string;
+  customAudioDataUrl?: string;
+}) => void;
 
 interface RemotePeerRecord {
   peerId: string;
@@ -113,6 +120,7 @@ function createSilentAudioStream(): MediaStream {
 
 export class TafelRoomManager {
   private listeners = new Set<SnapshotListener>();
+  private soundboardListeners = new Set<SoundboardListener>();
 
   private peer: Peer | null = null;
   private beaconPeer: Peer | null = null;
@@ -178,6 +186,27 @@ export class TafelRoomManager {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  onSoundboard(listener: SoundboardListener): () => void {
+    this.soundboardListeners.add(listener);
+    return () => {
+      this.soundboardListeners.delete(listener);
+    };
+  }
+
+  triggerSoundboard(clip: SoundboardClip): void {
+    const payload = {
+      senderName: this.displayName,
+      clipId: clip.id,
+      label: clip.label,
+      customAudioDataUrl: clip.audioDataUrl,
+    };
+    this.broadcastControl({
+      type: "soundboard",
+      ...payload,
+    });
+    this.soundboardListeners.forEach((fn) => fn(payload));
   }
 
   private emit(): void {
@@ -894,6 +923,18 @@ export class TafelRoomManager {
         }
         break;
       }
+
+      case "soundboard": {
+        this.soundboardListeners.forEach((fn) =>
+          fn({
+            senderName: msg.senderName,
+            clipId: msg.clipId,
+            label: msg.label,
+            customAudioDataUrl: msg.customAudioDataUrl,
+          })
+        );
+        break;
+      }
     }
   }
 
@@ -1304,18 +1345,25 @@ export class TafelRoomManager {
     }
   }
 
-  toggleMute(): boolean {
-    this.isMuted = !this.isMuted;
+  setMuted(muted: boolean, playSound = true): boolean {
+    if (this.isMuted === muted) return this.isMuted;
+    this.isMuted = muted;
     if (!this.isMuted && this.isDeafened) {
       this.isDeafened = false;
     }
     this.localAudioStream?.getAudioTracks().forEach((t) => {
       t.enabled = !this.isMuted;
     });
-    soundManager.playMuteToggle(this.isMuted);
+    if (playSound) {
+      soundManager.playMuteToggle(this.isMuted);
+    }
     this.broadcastStateUpdate();
     this.emit();
     return this.isMuted;
+  }
+
+  toggleMute(): boolean {
+    return this.setMuted(!this.isMuted, true);
   }
 
   toggleDeafen(): boolean {

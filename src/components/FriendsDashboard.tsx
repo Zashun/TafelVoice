@@ -201,7 +201,11 @@ export function FriendsDashboard({
                             ? "bg-indigo-400"
                             : status === "online"
                               ? "bg-emerald-400"
-                              : "bg-zinc-600"
+                              : status === "away"
+                                ? "bg-amber-400"
+                                : status === "dnd"
+                                  ? "bg-rose-500"
+                                  : "bg-zinc-600"
                         }`}
                       />
                     </div>
@@ -215,16 +219,22 @@ export function FriendsDashboard({
                           #{item.profile.tag}
                         </span>
                       </div>
-                      <div className="text-[11px] text-zinc-400">
+                      <div className="truncate text-[11px] text-zinc-400">
                         {item.status === "pending"
                           ? item.direction === "incoming"
                             ? "Eingehende Freundschaftsanfrage"
                             : "Ausgehende Anfrage (wartet…)"
                           : status === "in-call"
                             ? `Im Call${presence?.activeVoiceChannelLabel ? ` · ${presence.activeVoiceChannelLabel}` : ""}`
-                            : status === "online"
-                              ? "Online"
-                              : "Offline"}
+                            : presence?.statusText
+                              ? presence.statusText
+                              : status === "online"
+                                ? "Online"
+                                : status === "away"
+                                  ? "Abwesend"
+                                  : status === "dnd"
+                                    ? "Bitte nicht stören"
+                                    : "Offline"}
                       </div>
                     </div>
                   </div>

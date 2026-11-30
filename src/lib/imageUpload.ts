@@ -51,15 +51,16 @@ export async function resizeAndCompressAvatar(
 }
 
 /**
- * Uploads a compressed avatar to the public Supabase Storage bucket `avatars`
+ * Uploads an already cropped & compressed avatar Blob to the public Supabase Storage bucket `avatars`
  * and returns a cache-busted public URL.
  */
-export async function uploadAvatarImage(
+export async function uploadAvatarBlob(
   scope: "users" | "groups",
   entityId: string,
-  file: File
+  blob: Blob,
+  contentType: string,
+  ext: string
 ): Promise<string> {
-  const { blob, contentType, ext } = await resizeAndCompressAvatar(file, 256);
   const path = `${scope}/${entityId}/avatar.${ext}`;
 
   const { error: uploadErr } = await supabase.storage.from("avatars").upload(path, blob, {
@@ -76,4 +77,17 @@ export async function uploadAvatarImage(
 
   const { data } = supabase.storage.from("avatars").getPublicUrl(path);
   return `${data.publicUrl}?v=${Date.now()}`;
+}
+
+/**
+ * Uploads a compressed avatar to the public Supabase Storage bucket `avatars`
+ * and returns a cache-busted public URL.
+ */
+export async function uploadAvatarImage(
+  scope: "users" | "groups",
+  entityId: string,
+  file: File
+): Promise<string> {
+  const { blob, contentType, ext } = await resizeAndCompressAvatar(file, 256);
+  return uploadAvatarBlob(scope, entityId, blob, contentType, ext);
 }

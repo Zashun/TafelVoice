@@ -28,6 +28,25 @@ export interface SoundSettings {
   callSoundsEnabled: boolean;
 }
 
+export interface HotkeySettings {
+  toggleMuteHotkey: string | null;
+  pushToTalkHotkey: string | null;
+  pushToTalkEnabled: boolean;
+}
+
+export interface SoundboardSettings {
+  volume: number; // 0..100
+  muted: boolean;
+}
+
+export interface SoundboardClip {
+  id: string;
+  label: string;
+  emoji: string;
+  builtin: boolean;
+  audioDataUrl?: string;
+}
+
 export type AppTheme = "modern-dark" | "retro-terminal" | "scifi-hud" | "fantasy-tavern";
 
 export interface AudioProcessingSettings {
@@ -123,6 +142,13 @@ export type ControlMessage =
   | {
       type: "pong";
       ts: number;
+    }
+  | {
+      type: "soundboard";
+      senderName: string;
+      clipId: string;
+      label: string;
+      customAudioDataUrl?: string;
     };
 
 export interface RoomStatus {

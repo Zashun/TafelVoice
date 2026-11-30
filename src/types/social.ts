@@ -33,17 +33,28 @@ export interface GroupMember {
   profile: Profile;
 }
 
+export interface MessageReaction {
+  id: string;
+  message_id: string;
+  user_id: string;
+  emoji: string;
+  created_at?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender_id: string;
   recipient_id: string | null;
   group_id: string | null;
   content: string;
+  reply_to_id?: string | null;
   created_at: string;
   sender?: Profile;
+  reactions?: MessageReaction[];
 }
 
-export type PresenceStatus = "online" | "in-call" | "offline";
+export type ManualStatus = "online" | "away" | "dnd";
+export type PresenceStatus = "online" | "away" | "dnd" | "in-call" | "offline";
 
 export interface UserPresence {
   userId: string;
@@ -51,7 +62,9 @@ export interface UserPresence {
   tag: string;
   avatarColor: string;
   avatarUrl?: string | null;
-  status: "online" | "in-call";
+  status: "online" | "away" | "dnd" | "in-call";
+  manualStatus?: ManualStatus;
+  statusText?: string | null;
   activeVoiceChannelId: string | null;
   activeVoiceChannelLabel: string | null;
 }

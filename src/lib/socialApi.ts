@@ -1,5 +1,12 @@
 import { User } from "@supabase/supabase-js";
-import { ChatMessage, FriendItem, Group, GroupMember, Profile } from "../types/social";
+import {
+  ChatMessage,
+  FriendItem,
+  Group,
+  GroupMember,
+  MessageReaction,
+  Profile,
+} from "../types/social";
 import { supabase } from "./supabase";
 
 const AVATAR_COLORS = [
@@ -279,14 +286,32 @@ export async function updateGroupCustomization(
   return data as Group;
 }
 
-async function attachSenders(messages: ChatMessage[]): Promise<ChatMessage[]> {
+async function attachSendersAndReactions(messages: ChatMessage[]): Promise<ChatMessage[]> {
   if (messages.length === 0) return [];
   const senderIds = Array.from(new Set(messages.map((m) => m.sender_id)));
-  const { data: profiles } = await supabase.from("profiles").select("*").in("id", senderIds);
-  const map = new Map<string, Profile>((profiles || []).map((p) => [p.id, p as Profile]));
+  const msgIds = messages.map((m) => m.id);
+
+  const [profilesRes, reactionsRes] = await Promise.all([
+    supabase.from("profiles").select("*").in("id", senderIds),
+    supabase.from("message_reactions").select("*").in("message_id", msgIds),
+  ]);
+
+  const map = new Map<string, Profile>(
+    (profilesRes.data || []).map((p) => [p.id, p as Profile])
+  );
+  const reactMap = new Map<string, MessageReaction[]>();
+  if (!reactionsRes.error && reactionsRes.data) {
+    for (const r of reactionsRes.data as MessageReaction[]) {
+      const list = reactMap.get(r.message_id) || [];
+      list.push(r);
+      reactMap.set(r.message_id, list);
+    }
+  }
+
   return messages.map((m) => ({
     ...m,
     sender: map.get(m.sender_id),
+    reactions: reactMap.get(m.id) || [],
   }));
 }
 
@@ -305,7 +330,7 @@ export async function fetchDmMessages(
     .limit(100);
 
   if (error) throw new Error(error.message);
-  return attachSenders((data || []) as ChatMessage[]);
+  return attachSendersAndReactions((data || []) as ChatMessage[]);
 }
 
 export async function fetchGroupMessages(groupId: string): Promise<ChatMessage[]> {
@@ -317,47 +342,84 @@ export async function fetchGroupMessages(groupId: string): Promise<ChatMessage[]
     .limit(120);
 
   if (error) throw new Error(error.message);
-  return attachSenders((data || []) as ChatMessage[]);
+  return attachSendersAndReactions((data || []) as ChatMessage[]);
 }
 
 export async function sendDmMessage(
   myUserId: string,
   friendId: string,
-  content: string
+  content: string,
+  replyToId?: string | null
 ): Promise<ChatMessage> {
-  const { data, error } = await supabase
-    .from("messages")
-    .insert({
-      sender_id: myUserId,
-      recipient_id: friendId,
-      group_id: null,
-      content: content.trim(),
-    })
-    .select("*")
-    .single();
+  const row: Record<string, unknown> = {
+    sender_id: myUserId,
+    recipient_id: friendId,
+    group_id: null,
+    content: content.trim(),
+  };
+  if (replyToId) row.reply_to_id = replyToId;
+
+  let { data, error } = await supabase.from("messages").insert(row).select("*").single();
+  if (error && replyToId && error.message.includes("reply_to_id")) {
+    // Graceful fallback if chat_v1_4.sql hasn't been executed yet
+    delete row.reply_to_id;
+    const retry = await supabase.from("messages").insert(row).select("*").single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(error.message);
-  const [withSender] = await attachSenders([data as ChatMessage]);
+  const [withSender] = await attachSendersAndReactions([data as ChatMessage]);
   return withSender;
 }
 
 export async function sendGroupMessage(
   myUserId: string,
   groupId: string,
-  content: string
+  content: string,
+  replyToId?: string | null
 ): Promise<ChatMessage> {
-  const { data, error } = await supabase
-    .from("messages")
-    .insert({
-      sender_id: myUserId,
-      recipient_id: null,
-      group_id: groupId,
-      content: content.trim(),
-    })
-    .select("*")
-    .single();
+  const row: Record<string, unknown> = {
+    sender_id: myUserId,
+    recipient_id: null,
+    group_id: groupId,
+    content: content.trim(),
+  };
+  if (replyToId) row.reply_to_id = replyToId;
+
+  let { data, error } = await supabase.from("messages").insert(row).select("*").single();
+  if (error && replyToId && error.message.includes("reply_to_id")) {
+    delete row.reply_to_id;
+    const retry = await supabase.from("messages").insert(row).select("*").single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(error.message);
-  const [withSender] = await attachSenders([data as ChatMessage]);
+  const [withSender] = await attachSendersAndReactions([data as ChatMessage]);
   return withSender;
+}
+
+export async function toggleMessageReaction(
+  messageId: string,
+  userId: string,
+  emoji: string,
+  alreadyReacted: boolean
+): Promise<void> {
+  if (alreadyReacted) {
+    const { error } = await supabase
+      .from("message_reactions")
+      .delete()
+      .eq("message_id", messageId)
+      .eq("user_id", userId)
+      .eq("emoji", emoji);
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await supabase.from("message_reactions").insert({
+      message_id: messageId,
+      user_id: userId,
+      emoji,
+    });
+    if (error && error.code !== "23505") throw new Error(error.message);
+  }
 }

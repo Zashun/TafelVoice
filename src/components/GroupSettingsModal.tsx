@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { Loader2, Palette, Trash2, Upload, X } from "lucide-react";
-import { uploadAvatarImage } from "../lib/imageUpload";
+import { uploadAvatarBlob } from "../lib/imageUpload";
 import { updateGroupCustomization } from "../lib/socialApi";
 import { Group } from "../types/social";
 import { Avatar } from "./Avatar";
+import { ImageCropModal } from "./ImageCropModal";
 
 const ACCENT_PRESETS = [
   "#6366f1",
@@ -31,23 +32,30 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!group) return null;
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
+    setCropFile(file);
+    e.target.value = "";
+  };
+
+  const handleCroppedUpload = async (blob: Blob, contentType: string, ext: string) => {
+    setCropFile(null);
+    setError(null);
     setUploading(true);
     try {
-      const url = await uploadAvatarImage("groups", group.id, file);
+      const url = await uploadAvatarBlob("groups", group.id, blob, contentType, ext);
       setAvatarUrl(url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload fehlgeschlagen.");
     } finally {
       setUploading(false);
-      e.target.value = "";
     }
   };
 
@@ -240,6 +248,14 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
           </div>
         </form>
       </div>
+
+      <ImageCropModal
+        file={cropFile}
+        shape="rounded-square"
+        title="Gruppenbild zuschneiden"
+        onCancel={() => setCropFile(null)}
+        onConfirm={handleCroppedUpload}
+      />
     </div>
   );
 }
