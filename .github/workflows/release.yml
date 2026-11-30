@@ -1,0 +1,55 @@
+name: Release TafelVoice
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish Tauri release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "TafelVoice ${{ github.ref_name }}"
+          releaseBody: |
+            ## TafelVoice ${{ github.ref_name }}
+
+            - **Windows Installer (NSIS):** `TafelVoice_*_x64-setup.exe`
+            - **Windows Installer (MSI):** `TafelVoice_*_x64_de-DE.msi`
+
+            Bestehende Installationen erhalten dieses Update automatisch über den integrierten Auto-Updater.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

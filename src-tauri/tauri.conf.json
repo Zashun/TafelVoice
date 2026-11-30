@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TafelVoice",
+  "version": "1.0.0",
+  "identifier": "app.tafelvoice.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "TafelVoice",
+        "width": 1220,
+        "height": 780,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "backgroundColor": "#0d0f14",
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --disable-features=WebRtcHideLocalIpsWithMdns"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["msi", "nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "",
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "displayLanguageSelector": false,
+        "languages": ["German", "English"],
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": ["de-DE", "en-US"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYwOEE3OTY2QzMxOUREOUYKUldTZjNSbkRabm1LOEFXcW1mYUhobG82cW5Rdyt2YmVUUTNOTHovNkVsSzJBdUhOWFJNTjllYXcK",
+      "endpoints": [
+        "https://github.com/Zashun/TafelVoice/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}
