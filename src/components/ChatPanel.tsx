@@ -9,8 +9,10 @@ import {
   Paperclip,
   Phone,
   Play,
+  Plus,
   Reply,
   Send,
+  Smile,
   UploadCloud,
   Video,
   Volume2,
@@ -23,6 +25,7 @@ import {
 } from "../lib/p2pFileTransfer";
 import { ChatMessage, PresenceStatus, Profile, formatHandle } from "../types/social";
 import { Avatar } from "./Avatar";
+import { EmojiPickerPopover, replaceEmojiShortcuts } from "./EmojiPickerPopover";
 
 const QUICK_EMOJIS = ["👍", "😂", "❤️", "🔥"] as const;
 
@@ -30,6 +33,7 @@ interface ChatPanelProps {
   mode: "dm" | "group";
   title: string;
   subtitle?: string;
+  compact?: boolean;
   groupDescription?: string | null;
   groupAccentColor?: string | null;
   messages: ChatMessage[];
@@ -55,15 +59,17 @@ function formatTime(iso: string): string {
   }
 }
 
-function extractYouTubeIds(text: string): Array<{ url: string; videoId: string }> {
+function extractYouTubeIds(rawText: unknown): Array<{ url: string; videoId: string }> {
+  const text = typeof rawText === "string" ? rawText : "";
+  if (!text) return [];
   const regex =
-    /(https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?[^\s]*v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})[^\s]*)/gi;
+    /(https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})[^\s]*)/gi;
   const found: Array<{ url: string; videoId: string }> = [];
   const seen = new Set<string>();
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
     const videoId = m[2];
-    if (!seen.has(videoId)) {
+    if (videoId && !seen.has(videoId)) {
       seen.add(videoId);
       found.push({ url: m[1], videoId });
     }
@@ -79,7 +85,9 @@ function openExternalLink(url: string): void {
   }
 }
 
-function renderMessageText(text: string): React.ReactNode {
+function renderMessageText(rawText: unknown): React.ReactNode {
+  const text = typeof rawText === "string" ? rawText : "";
+  if (!text) return null;
   const urlRegex = /(https?:\/\/[^\s]+)/gi;
   const parts = text.split(urlRegex);
   return parts.map((part, idx) => {
@@ -107,6 +115,7 @@ export function ChatPanel({
   mode,
   title,
   subtitle,
+  compact = false,
   groupDescription,
   groupAccentColor,
   messages,
@@ -128,9 +137,13 @@ export function ChatPanel({
   const [dragActive, setDragActive] = useState(false);
   const [fileNotice, setFileNotice] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+  const [inputEmojiOpen, setInputEmojiOpen] = useState(false);
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textInputRef = useRef<HTMLInputElement | null>(null);
+  const dragCounterRef = useRef(0);
 
   const messageById = useMemo(() => {
     const map = new Map<string, ChatMessage>();
@@ -157,6 +170,8 @@ export function ChatPanel({
   useEffect(() => {
     setReplyingTo(null);
     setFileNotice(null);
+    setInputEmojiOpen(false);
+    setReactionPickerMsgId(null);
   }, [title]);
 
   const triggerFileUpload = async (file: File) => {
@@ -169,18 +184,37 @@ export function ChatPanel({
     }
   };
 
+  const insertEmojiAtCursor = (emoji: string) => {
+    const input = textInputRef.current;
+    if (!input) {
+      setDraft((prev) => prev + emoji);
+      return;
+    }
+    const start = input.selectionStart ?? draft.length;
+    const end = input.selectionEnd ?? draft.length;
+    const next = draft.slice(0, start) + emoji + draft.slice(end);
+    setDraft(next);
+    window.requestAnimationFrame(() => {
+      input.focus();
+      const pos = start + emoji.length;
+      input.setSelectionRange(pos, pos);
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const text = draft.trim();
-    if (!text || sending) return;
+    const raw = draft.trim();
+    if (!raw || sending) return;
+    const text = replaceEmojiShortcuts(raw);
     setSending(true);
     setDraft("");
+    setInputEmojiOpen(false);
     const replyId = replyingTo?.id || null;
     setReplyingTo(null);
     try {
       await onSendMessage(text, replyId);
     } catch {
-      setDraft(text);
+      setDraft(raw);
     } finally {
       setSending(false);
     }
@@ -205,10 +239,38 @@ export function ChatPanel({
     }
   };
 
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    if (e.dataTransfer?.types?.includes("Files")) {
+      setDragActive(true);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setDragActive(false);
+    }
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
     setDragActive(false);
-    const files = Array.from(e.dataTransfer.files || []);
+    const files = Array.from(e.dataTransfer?.files || []);
     for (const f of files) {
       triggerFileUpload(f);
     }
@@ -216,124 +278,123 @@ export function ChatPanel({
 
   return (
     <div
-      className="relative flex flex-1 flex-col min-h-0 bg-[#0d0f14]"
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dragActive) setDragActive(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragActive(false);
-      }}
+      className={`relative flex flex-1 flex-col min-h-0 ${compact ? "bg-transparent" : "bg-[#0d0f14]"}`}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
+      onClick={() => {
+        if (inputEmojiOpen) setInputEmojiOpen(false);
+        if (reactionPickerMsgId) setReactionPickerMsgId(null);
+      }}
     >
       {/* Drag & Drop Overlay */}
       {dragActive && (
-        <div
-          onDragLeave={() => setDragActive(false)}
-          className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 border-2 border-dashed border-indigo-400 bg-indigo-950/75 backdrop-blur-xs"
-        >
-          <UploadCloud className="h-10 w-10 text-indigo-300" />
-          <div className="text-sm font-semibold text-white">
+        <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 border-2 border-dashed border-indigo-400 bg-indigo-950/80 backdrop-blur-xs p-4 text-center">
+          <UploadCloud className="h-9 w-9 text-indigo-300" />
+          <div className="text-xs sm:text-sm font-semibold text-white">
             Datei hier ablegen zum P2P-Senden (bis 500 MB)
           </div>
-          <div className="text-xs text-indigo-200/80">
+          <div className="text-[11px] text-indigo-200/80">
             0 % Server-Storage · Direktverbindung zu Online-Teilnehmern
           </div>
         </div>
       )}
 
-      {/* Chat Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#11141c] px-5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          {mode === "group" ? (
-            <Hash
-              className="h-5 w-5 shrink-0"
-              style={{ color: groupAccentColor || "#a1a1aa" }}
-            />
-          ) : dmFriend ? (
-            <div className="relative">
-              <Avatar
-                name={dmFriend.username}
-                color={dmFriend.avatar_color}
-                imageUrl={dmFriend.avatar_url}
-                sizeClass="h-8 w-8"
-                textClass="text-xs"
+      {/* Full Chat Header (omitted in compact In-Call Drawer mode) */}
+      {!compact && (
+        <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#11141c] px-5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {mode === "group" ? (
+              <Hash
+                className="h-5 w-5 shrink-0"
+                style={{ color: groupAccentColor || "#a1a1aa" }}
               />
-              <span
-                className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#11141c] ${
-                  dmFriendStatus === "in-call"
-                    ? "bg-indigo-400"
-                    : dmFriendStatus === "online"
-                      ? "bg-emerald-400"
-                      : dmFriendStatus === "away"
-                        ? "bg-amber-400"
-                        : dmFriendStatus === "dnd"
-                          ? "bg-rose-500"
-                          : "bg-zinc-600"
-                }`}
-              />
+            ) : dmFriend ? (
+              <div className="relative">
+                <Avatar
+                  name={dmFriend.username}
+                  color={dmFriend.avatar_color}
+                  imageUrl={dmFriend.avatar_url}
+                  sizeClass="h-8 w-8"
+                  textClass="text-xs"
+                />
+                <span
+                  className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#11141c] ${
+                    dmFriendStatus === "in-call"
+                      ? "bg-indigo-400"
+                      : dmFriendStatus === "online"
+                        ? "bg-emerald-400"
+                        : dmFriendStatus === "away"
+                          ? "bg-amber-400"
+                          : dmFriendStatus === "dnd"
+                            ? "bg-rose-500"
+                            : "bg-zinc-600"
+                  }`}
+                />
+              </div>
+            ) : null}
+
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold text-white">{title}</h2>
+              {subtitle && <p className="truncate text-[11px] text-zinc-400">{subtitle}</p>}
             </div>
-          ) : null}
-
-          <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-white">{title}</h2>
-            {subtitle && <p className="truncate text-[11px] text-zinc-400">{subtitle}</p>}
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          {mode === "dm" && dmFriend && onCallFriend && (
-            <>
+          <div className="flex items-center gap-2">
+            {mode === "dm" && dmFriend && onCallFriend && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onCallFriend(dmFriend, false)}
+                  disabled={dmFriendStatus === "offline"}
+                  title={
+                    dmFriendStatus === "offline"
+                      ? "Freund ist offline"
+                      : `${formatHandle(dmFriend)} anrufen (Audio)`
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Phone className="h-3.5 w-3.5" />
+                  <span>Anrufen</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCallFriend(dmFriend, true)}
+                  disabled={dmFriendStatus === "offline"}
+                  title={
+                    dmFriendStatus === "offline"
+                      ? "Freund ist offline"
+                      : `${formatHandle(dmFriend)} per Video anrufen`
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  <span>Video</span>
+                </button>
+              </>
+            )}
+
+            {mode === "group" && onJoinGroupVoice && (
               <button
                 type="button"
-                onClick={() => onCallFriend(dmFriend, false)}
-                disabled={dmFriendStatus === "offline"}
-                title={
-                  dmFriendStatus === "offline"
-                    ? "Freund ist offline"
-                    : `${formatHandle(dmFriend)} anrufen (Audio)`
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                onClick={onJoinGroupVoice}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  isInThisVoice
+                    ? "bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/30"
+                    : "bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25"
+                }`}
               >
-                <Phone className="h-3.5 w-3.5" />
-                <span>Anrufen</span>
+                <Volume2 className="h-3.5 w-3.5" />
+                <span>{isInThisVoice ? "Zum Sprachkanal" : "Voice beitreten"}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onCallFriend(dmFriend, true)}
-                disabled={dmFriendStatus === "offline"}
-                title={
-                  dmFriendStatus === "offline"
-                    ? "Freund ist offline"
-                    : `${formatHandle(dmFriend)} per Video anrufen`
-                }
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Video className="h-3.5 w-3.5" />
-                <span>Video</span>
-              </button>
-            </>
-          )}
-
-          {mode === "group" && onJoinGroupVoice && (
-            <button
-              type="button"
-              onClick={onJoinGroupVoice}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                isInThisVoice
-                  ? "bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/30"
-                  : "bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25"
-              }`}
-            >
-              <Volume2 className="h-3.5 w-3.5" />
-              <span>{isInThisVoice ? "Zum Sprachkanal" : "Voice beitreten"}</span>
-            </button>
-          )}
-        </div>
-      </header>
+            )}
+          </div>
+        </header>
+      )}
 
       {/* Group Description / Welcome Banner */}
-      {mode === "group" && groupDescription && (
+      {!compact && mode === "group" && groupDescription && (
         <div
           className="shrink-0 border-b border-white/[0.06] px-5 py-2 text-xs text-zinc-200"
           style={{
@@ -347,10 +408,10 @@ export function ChatPanel({
 
       {/* P2P File Notice (e.g. recipient offline) */}
       {fileNotice && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-200">
-          <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+          <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
-            <span>{fileNotice}</span>
+            <span className="truncate">{fileNotice}</span>
           </div>
           <button
             type="button"
@@ -363,14 +424,14 @@ export function ChatPanel({
       )}
 
       {/* Message & P2P Transfer Timeline */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
-        {loading ? (
+      <div className={`flex-1 overflow-y-auto space-y-3 ${compact ? "px-3 py-3" : "px-5 py-4"}`}>
+        {loading && timeline.length === 0 ? (
           <div className="py-8 text-center text-xs text-zinc-500">Lade Nachrichten…</div>
         ) : timeline.length === 0 ? (
-          <div className="py-12 text-center">
-            <p className="text-sm font-medium text-zinc-300">Noch keine Nachrichten</p>
-            <p className="mt-1 text-xs text-zinc-500">
-              Schreibe die erste Nachricht oder ziehe eine Datei zum P2P-Senden hierher.
+          <div className="py-10 text-center">
+            <p className="text-xs sm:text-sm font-medium text-zinc-300">Noch keine Nachrichten</p>
+            <p className="mt-1 text-[11px] text-zinc-500">
+              Schreibe eine Nachricht oder ziehe eine Datei zum P2P-Senden hierher.
             </p>
           </div>
         ) : (
@@ -379,25 +440,25 @@ export function ChatPanel({
               const t = entry.data;
               const isImage = t.mimeType.startsWith("image/") && Boolean(t.previewUrl);
               return (
-                <div key={`tx-${t.id}`} className="flex items-start gap-3">
+                <div key={`tx-${t.id}`} className="flex items-start gap-2.5">
                   <Avatar
                     name={t.senderName}
                     color={t.senderColor}
                     imageUrl={t.senderAvatarUrl}
-                    sizeClass="h-9 w-9 mt-0.5"
-                    textClass="text-xs"
+                    sizeClass={compact ? "h-7 w-7 mt-0.5" : "h-9 w-9 mt-0.5"}
+                    textClass={compact ? "text-[10px]" : "text-xs"}
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
+                    <div className="flex items-baseline gap-1.5">
                       <span className="text-xs font-semibold text-zinc-100">{t.senderName}</span>
                       <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
-                        P2P-Datei
+                        P2P
                       </span>
                       <span className="text-[10px] text-zinc-500">{formatTime(t.createdAt)}</span>
                     </div>
 
                     {isImage && t.status === "completed" && t.previewUrl ? (
-                      <div className="mt-1.5 space-y-1.5">
+                      <div className="mt-1.5 space-y-1">
                         <button
                           type="button"
                           onClick={() =>
@@ -408,11 +469,15 @@ export function ChatPanel({
                           <img
                             src={t.previewUrl}
                             alt={t.fileName}
-                            className="max-h-64 max-w-sm object-contain"
+                            className={
+                              compact
+                                ? "max-h-40 max-w-full object-contain"
+                                : "max-h-64 max-w-sm object-contain"
+                            }
                           />
                         </button>
-                        <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-                          <span className="truncate max-w-xs">{t.fileName}</span>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+                          <span className="truncate max-w-[160px]">{t.fileName}</span>
                           <span>· {formatFileSize(t.fileSize)}</span>
                           {t.localFullPath && (
                             <button
@@ -421,22 +486,22 @@ export function ChatPanel({
                               className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300"
                             >
                               <FolderOpen className="h-3 w-3" />
-                              <span>Im Ordner öffnen</span>
+                              <span>Ordner</span>
                             </button>
                           )}
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-1.5 max-w-sm rounded-xl border border-white/10 bg-[#13161f] p-3">
-                        <div className="flex items-center gap-3">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
-                            <FileIcon className="h-5 w-5" />
+                      <div className="mt-1.5 max-w-sm rounded-xl border border-white/10 bg-[#13161f] p-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400">
+                            <FileIcon className="h-4 w-4" />
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-xs font-semibold text-white">
                               {t.fileName}
                             </div>
-                            <div className="text-[11px] text-zinc-400">
+                            <div className="text-[10px] text-zinc-400">
                               {formatFileSize(t.fileSize)} ·{" "}
                               {t.status === "transferring"
                                 ? `${t.direction === "sent" ? "Sendet" : "Empfängt"} (${t.progressPct} %)`
@@ -450,16 +515,16 @@ export function ChatPanel({
                               type="button"
                               onClick={() => openTransferInFolder(t.localFullPath)}
                               title="Im Ordner öffnen"
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/15"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.06] px-2 py-1 text-[10px] font-medium text-zinc-200 hover:bg-white/15"
                             >
-                              <FolderOpen className="h-3.5 w-3.5" />
+                              <FolderOpen className="h-3 w-3" />
                               <span>Ordner</span>
                             </button>
                           )}
                         </div>
 
                         {t.status === "transferring" && (
-                          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                             <div
                               className="h-full bg-indigo-500 transition-all duration-150"
                               style={{ width: `${t.progressPct}%` }}
@@ -480,7 +545,6 @@ export function ChatPanel({
             const repliedMsg = m.reply_to_id ? messageById.get(m.reply_to_id) : null;
             const ytLinks = extractYouTubeIds(m.content);
 
-            // Group reactions by emoji
             const reactionGroups = new Map<string, { count: number; mine: boolean }>();
             for (const r of m.reactions || []) {
               const cur = reactionGroups.get(r.emoji) || { count: 0, mine: false };
@@ -492,10 +556,17 @@ export function ChatPanel({
             return (
               <div
                 key={m.id}
-                className="group relative flex items-start gap-3 rounded-xl px-2 py-1 -mx-2 hover:bg-white/[0.025] transition-colors"
+                className="group relative flex items-start gap-2.5 rounded-xl px-2 py-1 -mx-2 hover:bg-white/[0.025] transition-colors"
               >
-                {/* Hover Action Bar (Quick Emojis + Reply) */}
-                <div className="pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 absolute right-2 -top-3 z-10 flex items-center gap-0.5 rounded-xl border border-white/10 bg-[#151924] p-1 shadow-lg transition-opacity">
+                {/* Hover Action Bar (Quick Emojis + Full Picker + Reply) */}
+                <div
+                  className={`absolute right-1 -top-3 z-20 flex items-center gap-0.5 rounded-xl border border-white/10 bg-[#151924] p-1 shadow-lg transition-opacity ${
+                    reactionPickerMsgId === m.id
+                      ? "opacity-100 pointer-events-auto"
+                      : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
+                  }`}
+                  onClick={(e) => e.stopPropagation()}
+                >
                   {QUICK_EMOJIS.map((emoji) => {
                     const already = reactionGroups.get(emoji)?.mine || false;
                     return (
@@ -512,6 +583,16 @@ export function ChatPanel({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReactionPickerMsgId((cur) => (cur === m.id ? null : m.id))
+                    }
+                    title="Weitere Emojis"
+                    className="flex h-6 w-6 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 hover:text-white"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
                   <div className="mx-0.5 h-4 w-px bg-white/10" />
                   <button
                     type="button"
@@ -521,17 +602,29 @@ export function ChatPanel({
                   >
                     <Reply className="h-3.5 w-3.5" />
                   </button>
+
+                  {reactionPickerMsgId === m.id && (
+                    <EmojiPickerPopover
+                      align="right"
+                      position="bottom"
+                      onClose={() => setReactionPickerMsgId(null)}
+                      onSelect={(emoji) => {
+                        const already = reactionGroups.get(emoji)?.mine || false;
+                        setReactionPickerMsgId(null);
+                        onToggleReaction(m.id, emoji, already);
+                      }}
+                    />
+                  )}
                 </div>
 
                 <Avatar
                   name={senderName}
                   color={senderColor}
                   imageUrl={m.sender?.avatar_url}
-                  sizeClass="h-9 w-9 mt-0.5"
-                  textClass="text-xs"
+                  sizeClass={compact ? "h-7 w-7 mt-0.5" : "h-9 w-9 mt-0.5"}
+                  textClass={compact ? "text-[10px]" : "text-xs"}
                 />
                 <div className="min-w-0 flex-1">
-                  {/* Quoted Reply */}
                   {repliedMsg && (
                     <div className="mb-1 flex items-center gap-1.5 border-l-2 border-indigo-400/70 pl-2 text-[11px] text-zinc-400">
                       <Reply className="h-3 w-3 shrink-0 text-indigo-400" />
@@ -542,15 +635,21 @@ export function ChatPanel({
                     </div>
                   )}
 
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-xs font-semibold text-zinc-100">{senderName}</span>
-                    {m.sender?.tag && (
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="truncate text-xs font-semibold text-zinc-100">
+                      {senderName}
+                    </span>
+                    {!compact && m.sender?.tag && (
                       <span className="font-mono text-[10px] text-zinc-500">#{m.sender.tag}</span>
                     )}
                     <span className="text-[10px] text-zinc-500">{formatTime(m.created_at)}</span>
                   </div>
 
-                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">
+                  <p
+                    className={`mt-0.5 whitespace-pre-wrap break-words leading-relaxed text-zinc-200 ${
+                      compact ? "text-xs" : "text-sm"
+                    }`}
+                  >
                     {renderMessageText(m.content)}
                   </p>
 
@@ -562,25 +661,30 @@ export function ChatPanel({
                           key={yt.videoId}
                           type="button"
                           onClick={() => openExternalLink(yt.url)}
-                          className="group/yt flex w-72 flex-col overflow-hidden rounded-xl border border-white/10 bg-[#13161f] text-left hover:border-rose-500/50 transition-colors"
+                          className={`group/yt flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#13161f] text-left hover:border-rose-500/50 transition-colors ${
+                            compact ? "w-full max-w-[230px]" : "w-72"
+                          }`}
                         >
                           <div className="relative aspect-video w-full bg-black">
                             <img
                               src={`https://i.ytimg.com/vi/${yt.videoId}/hqdefault.jpg`}
                               alt="YouTube Vorschau"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
                               className="h-full w-full object-cover opacity-90 group-hover/yt:opacity-100 transition-opacity"
                             />
                             <div className="absolute inset-0 flex items-center justify-center">
-                              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-rose-600/90 text-white shadow-lg">
+                              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-rose-600/90 text-white shadow-lg">
                                 <Play className="h-4 w-4 fill-current ml-0.5" />
                               </div>
                             </div>
                           </div>
-                          <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]">
                             <span className="truncate font-medium text-zinc-200">
                               YouTube-Video öffnen
                             </span>
-                            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                            <ExternalLink className="h-3 w-3 shrink-0 text-zinc-400" />
                           </div>
                         </button>
                       ))}
@@ -589,7 +693,7 @@ export function ChatPanel({
 
                   {/* Reaction Pills */}
                   {reactionGroups.size > 0 && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
                       {Array.from(reactionGroups.entries()).map(([emoji, info]) => (
                         <button
                           key={emoji}
@@ -602,7 +706,7 @@ export function ChatPanel({
                           }`}
                         >
                           <span>{emoji}</span>
-                          <span className="font-mono text-[11px]">{info.count}</span>
+                          <span className="font-mono text-[10px]">{info.count}</span>
                         </button>
                       ))}
                     </div>
@@ -615,17 +719,19 @@ export function ChatPanel({
         <div ref={bottomRef} />
       </div>
 
-      {/* Message Input + Reply Banner + File Picker */}
+      {/* Message Input + Reply Banner + File Picker + Emoji Picker */}
       <form
         onSubmit={handleSubmit}
-        className="shrink-0 border-t border-white/[0.07] bg-[#11141c] p-3.5 space-y-2"
+        className={`relative shrink-0 border-t border-white/[0.07] space-y-2 ${
+          compact ? "p-2.5" : "bg-[#11141c] p-3.5"
+        }`}
       >
         {replyingTo && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs">
+            <div className="flex items-center gap-1.5 min-w-0">
               <Reply className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
               <span className="font-semibold text-indigo-200 shrink-0">
-                Antwort an {replyingTo.sender?.username || "Teilnehmer"}:
+                {replyingTo.sender?.username || "Antwort"}:
               </span>
               <span className="truncate text-zinc-300">{replyingTo.content}</span>
             </div>
@@ -639,7 +745,11 @@ export function ChatPanel({
           </div>
         )}
 
-        <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-[#0d0f14] px-3 py-2 focus-within:border-indigo-500">
+        <div
+          className={`relative flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0d0f14] focus-within:border-indigo-500 ${
+            compact ? "px-2 py-1.5" : "px-3 py-2"
+          }`}
+        >
           <input
             ref={fileInputRef}
             type="file"
@@ -654,24 +764,59 @@ export function ChatPanel({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             title="Datei per P2P senden (bis 500 MB) · Oder Strg+V / Drag & Drop"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
           >
             <Paperclip className="h-4 w-4" />
           </button>
 
           <input
+            ref={textInputRef}
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onPaste={handlePaste}
-            placeholder={`Nachricht an ${mode === "group" ? `#${title}` : title} senden (oder Strg+V für Screenshots)…`}
+            placeholder={
+              compact
+                ? "Nachricht / Strg+V…"
+                : `Nachricht an ${mode === "group" ? `#${title}` : title} senden (oder Strg+V)…`
+            }
             maxLength={2000}
-            className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
+            className={`flex-1 min-w-0 bg-transparent text-white placeholder:text-zinc-500 focus:outline-none ${
+              compact ? "text-xs" : "text-sm"
+            }`}
           />
+
+          <div className="relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setInputEmojiOpen((v) => !v)}
+              title="Emoji einfügen"
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                inputEmojiOpen
+                  ? "bg-indigo-500/25 text-indigo-300"
+                  : "text-zinc-400 hover:bg-white/10 hover:text-white"
+              }`}
+            >
+              <Smile className="h-4 w-4" />
+            </button>
+
+            {inputEmojiOpen && (
+              <EmojiPickerPopover
+                align="right"
+                position="top"
+                onClose={() => setInputEmojiOpen(false)}
+                onSelect={(emoji) => {
+                  insertEmojiAtCursor(emoji);
+                  setInputEmojiOpen(false);
+                }}
+              />
+            )}
+          </div>
+
           <button
             type="submit"
             disabled={!draft.trim() || sending}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500 text-white hover:bg-indigo-400 disabled:opacity-40 transition-colors"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500 text-white hover:bg-indigo-400 disabled:opacity-40 transition-colors"
           >
             <Send className="h-3.5 w-3.5" />
           </button>

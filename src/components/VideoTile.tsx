@@ -82,7 +82,7 @@ export function VideoTile({
   const sizeClass = compact
     ? "h-28 w-48 shrink-0"
     : orientation === "portrait" && kind === "webcam"
-      ? "h-full max-h-full aspect-[3/4] max-w-full mx-auto min-h-[240px]"
+      ? "h-full max-h-full aspect-[9/16] max-w-full mx-auto min-h-[240px]"
       : orientation === "landscape" && kind === "webcam"
         ? "w-full max-h-full aspect-video mx-auto self-center min-h-[180px]"
         : "h-full w-full min-h-[180px]";

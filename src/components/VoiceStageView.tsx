@@ -18,9 +18,7 @@ import {
   Plus,
   RectangleHorizontal,
   RectangleVertical,
-  Send,
   Sliders,
-  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -31,6 +29,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import { P2PFileTransferItem } from "../lib/p2pFileTransfer";
 import { RoomSnapshot } from "../lib/roomManager";
 import { BUILTIN_SOUNDBOARD_CLIPS, readAudioFileAsClip } from "../lib/soundboard";
 import {
@@ -46,10 +45,11 @@ import {
   Profile,
 } from "../types/social";
 import { Avatar } from "./Avatar";
+import { ChatPanel } from "./ChatPanel";
 import { ParticipantRow } from "./ParticipantRow";
 import { StageTile, VideoTile } from "./VideoTile";
 
-type CamLayoutMode = "auto" | "portrait" | "landscape";
+export type CamLayoutMode = "landscape" | "portrait";
 type RightDrawerMode = "participants" | "chat" | "collapsed";
 
 interface VoiceStageViewProps {
@@ -60,6 +60,8 @@ interface VoiceStageViewProps {
   dspDisabled: boolean;
   webcamQuality: VideoQualityPreset;
   screenConfig: ScreenShareConfig;
+  camLayoutMode: CamLayoutMode;
+  onChangeCamLayoutMode: (mode: CamLayoutMode) => void;
   hasUpdateAvailable?: boolean;
   soundboardSettings: SoundboardSettings;
   customSoundboardClips: SoundboardClip[];
@@ -70,9 +72,12 @@ interface VoiceStageViewProps {
   onlineInvitableFriends: Profile[];
   addingFriendToCall: boolean;
   chatMessages: ChatMessage[];
+  chatTransfers: P2PFileTransferItem[];
   chatLoading: boolean;
   myUserId: string;
-  onSendChatMessage: (content: string) => Promise<void>;
+  onSendChatMessage: (content: string, replyToId?: string | null) => Promise<void>;
+  onToggleReaction: (messageId: string, emoji: string, alreadyReacted: boolean) => Promise<void>;
+  onSendChatFile: (file: File) => Promise<void>;
   onAddFriendToCall: (friend: Profile) => Promise<void>;
   onDismissNotice: () => void;
   onToggleFocus: (tileId: string) => void;
@@ -86,14 +91,6 @@ interface VoiceStageViewProps {
   onLeaveCall: () => void;
 }
 
-function formatTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
-}
-
 export function VoiceStageView({
   callMeta,
   snapshot,
@@ -102,6 +99,8 @@ export function VoiceStageView({
   dspDisabled,
   webcamQuality,
   screenConfig,
+  camLayoutMode,
+  onChangeCamLayoutMode,
   hasUpdateAvailable = false,
   soundboardSettings,
   customSoundboardClips,
@@ -112,9 +111,12 @@ export function VoiceStageView({
   onlineInvitableFriends,
   addingFriendToCall,
   chatMessages,
+  chatTransfers,
   chatLoading,
   myUserId,
   onSendChatMessage,
+  onToggleReaction,
+  onSendChatFile,
   onAddFriendToCall,
   onDismissNotice,
   onToggleFocus,
@@ -127,17 +129,13 @@ export function VoiceStageView({
   onOpenSettings,
   onLeaveCall,
 }: VoiceStageViewProps) {
-  const [camLayoutMode, setCamLayoutMode] = useState<CamLayoutMode>("auto");
   const [rightDrawer, setRightDrawer] = useState<RightDrawerMode>("participants");
   const [isStageFullscreen, setIsStageFullscreen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [soundboardOpen, setSoundboardOpen] = useState(false);
   const [soundboardError, setSoundboardError] = useState<string | null>(null);
-  const [chatDraft, setChatDraft] = useState("");
-  const [sendingChat, setSendingChat] = useState(false);
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
-  const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const soundClipInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -147,12 +145,6 @@ export function VoiceStageView({
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
-
-  useEffect(() => {
-    if (rightDrawer === "chat") {
-      chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [chatMessages.length, rightDrawer]);
 
   const handleToggleStageFullscreen = () => {
     const el = stageContainerRef.current;
@@ -164,10 +156,8 @@ export function VoiceStageView({
     }
   };
 
-  const cycleCamLayout = () => {
-    setCamLayoutMode((prev) =>
-      prev === "auto" ? "portrait" : prev === "portrait" ? "landscape" : "auto"
-    );
+  const toggleCamLayout = () => {
+    onChangeCamLayoutMode(camLayoutMode === "landscape" ? "portrait" : "landscape");
   };
 
   const selfParticipant = useMemo(
@@ -213,23 +203,8 @@ export function VoiceStageView({
     return [...screens, ...camsAndVoice];
   }, [snapshot.participants]);
 
-  const activeWebcamCount = useMemo(
-    () => stageTiles.filter((t) => t.kind === "webcam").length,
-    [stageTiles]
-  );
-  const hasScreenshare = useMemo(
-    () => stageTiles.some((t) => t.kind === "screen"),
-    [stageTiles]
-  );
-
-  // Smart orientation: 2 active webcams -> portrait side-by-side; >=3 webcams -> landscape 16:9
-  const effectiveOrientation: "portrait" | "landscape" | "default" = useMemo(() => {
-    if (camLayoutMode === "portrait") return "portrait";
-    if (camLayoutMode === "landscape") return "landscape";
-    if (activeWebcamCount === 2 && !hasScreenshare) return "portrait";
-    if (activeWebcamCount >= 3) return "landscape";
-    return "default";
-  }, [camLayoutMode, activeWebcamCount, hasScreenshare]);
+  // Always respect user's saved camera orientation (16:9 Landscape default, optional 9:16 Portrait)
+  const effectiveOrientation: "portrait" | "landscape" = camLayoutMode;
 
   const focusedTile = useMemo(
     () => (focusedTileId ? stageTiles.find((t) => t.id === focusedTileId) || null : null),
@@ -250,21 +225,6 @@ export function VoiceStageView({
           : stageTiles.length <= 4
             ? "grid-cols-2"
             : "grid-cols-2 xl:grid-cols-3";
-
-  const handleChatSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = chatDraft.trim();
-    if (!text || sendingChat) return;
-    setSendingChat(true);
-    setChatDraft("");
-    try {
-      await onSendChatMessage(text);
-    } catch {
-      setChatDraft(text);
-    } finally {
-      setSendingChat(false);
-    }
-  };
 
   return (
     <div className="flex flex-1 flex-col min-h-0 bg-[#0d0f14]">
@@ -371,32 +331,28 @@ export function VoiceStageView({
             </div>
           )}
 
-          {/* Cam Format Toggle: Auto / Portrait / Landscape */}
+          {/* Cam Format Toggle: 16:9 Landscape (Default) vs optional 9:16 Portrait + Face-Tracking */}
           <button
             type="button"
-            onClick={cycleCamLayout}
-            title={`Kamera-Format umschalten (Aktuell: ${
-              camLayoutMode === "auto"
-                ? `Auto → ${effectiveOrientation === "portrait" ? "Hochformat" : "Querformat"}`
-                : camLayoutMode === "portrait"
-                  ? "Hochformat"
-                  : "Querformat"
-            })`}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors"
+            onClick={toggleCamLayout}
+            title={
+              camLayoutMode === "portrait"
+                ? "Hochformat (9:16 + Face-Tracking) aktiv – klicken für Querformat (16:9)"
+                : "Querformat (16:9) aktiv – klicken für optionales Hochformat (9:16 + Face-Tracking)"
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              camLayoutMode === "portrait"
+                ? "border-violet-500/45 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"
+                : "border-white/10 bg-white/[0.05] text-zinc-200 hover:bg-white/10"
+            }`}
           >
-            {camLayoutMode === "auto" ? (
-              <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-            ) : camLayoutMode === "portrait" ? (
-              <RectangleVertical className="h-3.5 w-3.5 text-violet-400" />
+            {camLayoutMode === "portrait" ? (
+              <RectangleVertical className="h-3.5 w-3.5 text-violet-300" />
             ) : (
               <RectangleHorizontal className="h-3.5 w-3.5 text-sky-400" />
             )}
             <span className="hidden md:inline">
-              {camLayoutMode === "auto"
-                ? "Auto"
-                : camLayoutMode === "portrait"
-                  ? "Hochformat"
-                  : "Querformat"}
+              {camLayoutMode === "portrait" ? "9:16 Face-Track" : "16:9"}
             </span>
           </button>
 
@@ -600,78 +556,19 @@ export function VoiceStageView({
                 ))}
               </div>
             ) : (
-              /* In-Call Chat Drawer */
-              <div className="flex flex-1 flex-col min-h-0">
-                <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
-                  {chatLoading ? (
-                    <div className="py-6 text-center text-xs text-zinc-500">
-                      Lade Nachrichten…
-                    </div>
-                  ) : chatMessages.length === 0 ? (
-                    <div className="py-10 text-center text-xs text-zinc-500">
-                      Noch keine Nachrichten in diesem Chat.
-                    </div>
-                  ) : (
-                    chatMessages.map((m) => {
-                      const isOwn = m.sender_id === myUserId;
-                      const senderName = m.sender
-                        ? m.sender.username
-                        : isOwn
-                          ? "Du"
-                          : "Teilnehmer";
-                      const senderColor = m.sender?.avatar_color || "#6366f1";
-                      return (
-                        <div key={m.id} className="flex items-start gap-2.5">
-                          <Avatar
-                            name={senderName}
-                            color={senderColor}
-                            imageUrl={m.sender?.avatar_url}
-                            sizeClass="h-7 w-7 mt-0.5"
-                            textClass="text-[10px]"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline gap-1.5">
-                              <span className="truncate text-xs font-semibold text-zinc-100">
-                                {senderName}
-                              </span>
-                              <span className="text-[10px] text-zinc-500">
-                                {formatTime(m.created_at)}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
-                              {m.content}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                  <div ref={chatBottomRef} />
-                </div>
-
-                <form
-                  onSubmit={handleChatSubmit}
-                  className="shrink-0 border-t border-white/[0.06] p-2.5"
-                >
-                  <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0d0f14] px-2.5 py-1.5 focus-within:border-indigo-500">
-                    <input
-                      type="text"
-                      value={chatDraft}
-                      onChange={(e) => setChatDraft(e.target.value)}
-                      placeholder="Nachricht schreiben…"
-                      maxLength={2000}
-                      className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-zinc-500 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!chatDraft.trim() || sendingChat}
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500 text-white hover:bg-indigo-400 disabled:opacity-40 transition-colors"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </form>
-              </div>
+              /* Unified In-Call Chat Drawer (same timeline, P2P files, Emoji Picker, Reactions & Replies) */
+              <ChatPanel
+                mode={callMeta.kind === "group" ? "group" : "dm"}
+                title={callMeta.title}
+                compact
+                messages={chatMessages}
+                transfers={chatTransfers}
+                loading={chatLoading}
+                myUserId={myUserId}
+                onSendMessage={onSendChatMessage}
+                onToggleReaction={onToggleReaction}
+                onSendFile={onSendChatFile}
+              />
             )}
           </aside>
         )}

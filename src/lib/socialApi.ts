@@ -299,20 +299,53 @@ async function attachSendersAndReactions(messages: ChatMessage[]): Promise<ChatM
   const map = new Map<string, Profile>(
     (profilesRes.data || []).map((p) => [p.id, p as Profile])
   );
-  const reactMap = new Map<string, MessageReaction[]>();
+  const tableReactMap = new Map<string, MessageReaction[]>();
   if (!reactionsRes.error && reactionsRes.data) {
     for (const r of reactionsRes.data as MessageReaction[]) {
-      const list = reactMap.get(r.message_id) || [];
+      const list = tableReactMap.get(r.message_id) || [];
       list.push(r);
-      reactMap.set(r.message_id, list);
+      tableReactMap.set(r.message_id, list);
     }
   }
 
-  return messages.map((m) => ({
-    ...m,
-    sender: map.get(m.sender_id),
-    reactions: reactMap.get(m.id) || [],
-  }));
+  return messages.map((rawMsg) => {
+    const m = rawMsg as ChatMessage & { reactions?: unknown };
+    // Support both JSONB `messages.reactions` (`{ "👍": ["uid1", ...] }`) AND `message_reactions` table
+    let normalizedReactions: MessageReaction[] = [];
+    if (
+      m.reactions &&
+      typeof m.reactions === "object" &&
+      !Array.isArray(m.reactions)
+    ) {
+      const jsonMap = m.reactions as Record<string, unknown>;
+      for (const [emoji, users] of Object.entries(jsonMap)) {
+        if (Array.isArray(users)) {
+          for (const uid of users) {
+            if (typeof uid === "string") {
+              normalizedReactions.push({
+                id: `${m.id}:${emoji}:${uid}`,
+                message_id: m.id,
+                user_id: uid,
+                emoji,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const fromTable = tableReactMap.get(m.id) || [];
+    if (fromTable.length > 0 && normalizedReactions.length === 0) {
+      normalizedReactions = fromTable;
+    }
+
+    return {
+      ...m,
+      content: typeof m.content === "string" ? m.content : String(m.content ?? ""),
+      sender: map.get(m.sender_id),
+      reactions: normalizedReactions,
+    };
+  });
 }
 
 export async function fetchDmMessages(
@@ -406,6 +439,14 @@ export async function toggleMessageReaction(
   emoji: string,
   alreadyReacted: boolean
 ): Promise<void> {
+  // 1. Prefer atomic SECURITY DEFINER RPC on messages.reactions (jsonb)
+  const { error: rpcErr } = await supabase.rpc("toggle_message_reaction", {
+    target_message_id: messageId,
+    target_emoji: emoji,
+  });
+  if (!rpcErr) return;
+
+  // 2. Fallback to message_reactions table if fix_reactions.sql hasn't been executed yet
   if (alreadyReacted) {
     const { error } = await supabase
       .from("message_reactions")

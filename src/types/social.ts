@@ -51,6 +51,7 @@ export interface ChatMessage {
   created_at: string;
   sender?: Profile;
   reactions?: MessageReaction[];
+  reactions_map?: Record<string, string[]>;
 }
 
 export type ManualStatus = "online" | "away" | "dnd";

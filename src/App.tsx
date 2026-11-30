@@ -29,6 +29,7 @@ import {
 import { AuthView } from "./components/AuthView";
 import { Avatar } from "./components/Avatar";
 import { CallOverlayModal } from "./components/CallOverlayModal";
+import { CallPipOverlay } from "./components/CallPipOverlay";
 import { ChatPanel } from "./components/ChatPanel";
 import { FriendsDashboard } from "./components/FriendsDashboard";
 import { GroupModal } from "./components/GroupModal";
@@ -37,7 +38,7 @@ import { ParticipantAudioElement } from "./components/ParticipantAudioElement";
 import { ScreenshareSetupModal } from "./components/ScreenshareSetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateModal } from "./components/UpdateModal";
-import { VoiceStageView } from "./components/VoiceStageView";
+import { CamLayoutMode, VoiceStageView } from "./components/VoiceStageView";
 import { clearGlobalHotkeys, syncGlobalHotkeys } from "./lib/hotkeyManager";
 import { ObsBridge, ObsServerInfo } from "./lib/obsBridge";
 import { P2PFileTransferItem, P2PFileTransferManager } from "./lib/p2pFileTransfer";
@@ -106,6 +107,7 @@ interface SavedPrefs {
   webcamQuality: VideoQualityPreset;
   screenConfig: ScreenShareConfig;
   webcamBackground: WebcamBackgroundSettings;
+  camLayoutMode: CamLayoutMode;
   theme: AppTheme;
   manualStatus: ManualStatus;
   customStatusText: string;
@@ -147,6 +149,7 @@ function loadPrefs(): SavedPrefs {
       mode: "off",
       customImageDataUrl: null,
     },
+    camLayoutMode: "landscape",
     theme: "modern-dark",
     manualStatus: "online",
     customStatusText: "",
@@ -263,11 +266,9 @@ export function App() {
   const mainViewRef = useRef(mainView);
   mainViewRef.current = mainView;
 
-  // Chat messages
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [callChatMessages, setCallChatMessages] = useState<ChatMessage[]>([]);
-  const [loadingCallChat, setLoadingCallChat] = useState(false);
+  // Unified Chat Messages (shared between Main Chat & In-Call Chat Drawer, keyed by "dm:<id>" or "group:<id>")
+  const [messagesByChatKey, setMessagesByChatKey] = useState<Record<string, ChatMessage[]>>({});
+  const [loadingChatKey, setLoadingChatKey] = useState<string | null>(null);
   const [addingFriendToCall, setAddingFriendToCall] = useState(false);
 
   // WebRTC & Call Signaling state
@@ -295,7 +296,7 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.4.0");
+  const [appVersion, setAppVersion] = useState("1.4.1");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -311,6 +312,11 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", prefs.theme);
   }, [prefs.theme]);
+
+  // Sync optional 9:16 Portrait Face-Tracking with RoomManager
+  useEffect(() => {
+    manager.setPortraitFaceTrack(prefs.camLayoutMode === "portrait").catch(() => {});
+  }, [prefs.camLayoutMode, manager]);
 
   // Configure SoundManager (master volume, toggles, output sink, DND suppression)
   useEffect(() => {
@@ -619,92 +625,84 @@ export function App() {
     return friends.find((f) => f.profile.id === selectedDmFriendId)?.profile || null;
   }, [selectedDmFriendId, friends]);
 
-  const reloadMessages = useCallback(async () => {
-    if (!profile) return;
-    if (activeNav !== "dm" && activeGroup) {
-      setLoadingMessages(true);
+  const mainChatKey = useMemo(() => {
+    if (activeNav !== "dm" && activeGroup) return `group:${activeGroup.id}`;
+    if (activeNav === "dm" && selectedDmFriend) return `dm:${selectedDmFriend.id}`;
+    return null;
+  }, [activeNav, activeGroup, selectedDmFriend]);
+
+  const callChatKey = useMemo(() => {
+    if (!activeCall) return null;
+    if (activeCall.kind === "group" && activeCall.groupId) return `group:${activeCall.groupId}`;
+    if (activeCall.kind === "dm" && activeCall.friendProfile) return `dm:${activeCall.friendProfile.id}`;
+    return null;
+  }, [activeCall]);
+
+  const loadChatMessages = useCallback(
+    async (chatKey: string, silent = false) => {
+      if (!profile || !chatKey) return;
+      if (!silent) setLoadingChatKey(chatKey);
       try {
-        const list = await fetchGroupMessages(activeGroup.id);
-        setMessages(list);
-      } finally {
-        setLoadingMessages(false);
-      }
-    } else if (activeNav === "dm" && selectedDmFriend) {
-      setLoadingMessages(true);
-      try {
-        const list = await fetchDmMessages(profile.id, selectedDmFriend.id);
-        setMessages(list);
-      } finally {
-        setLoadingMessages(false);
-      }
-    } else {
-      setMessages([]);
-    }
-  }, [profile, activeNav, activeGroup, selectedDmFriend]);
-
-  useEffect(() => {
-    reloadMessages();
-  }, [reloadMessages]);
-
-  // Load & sync In-Call Chat Drawer messages for active DM or Group call
-  const reloadCallChatMessages = useCallback(async () => {
-    if (!profile || !activeCall) {
-      setCallChatMessages([]);
-      return;
-    }
-    setLoadingCallChat(true);
-    try {
-      if (activeCall.kind === "group" && activeCall.groupId) {
-        const list = await fetchGroupMessages(activeCall.groupId);
-        setCallChatMessages(list);
-      } else if (activeCall.kind === "dm" && activeCall.friendProfile) {
-        const list = await fetchDmMessages(profile.id, activeCall.friendProfile.id);
-        setCallChatMessages(list);
-      } else {
-        setCallChatMessages([]);
-      }
-    } finally {
-      setLoadingCallChat(false);
-    }
-  }, [profile, activeCall]);
-
-  useEffect(() => {
-    reloadCallChatMessages();
-  }, [reloadCallChatMessages]);
-
-  useEffect(() => {
-    if (!profile || !activeCall) return;
-    const ch = supabase
-      .channel(`tafelvoice:callchat:${activeCall.channelId}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "messages" },
-        () => {
-          reloadCallChatMessages();
+        let list: ChatMessage[] = [];
+        if (chatKey.startsWith("group:")) {
+          const groupId = chatKey.slice("group:".length);
+          list = await fetchGroupMessages(groupId);
+        } else if (chatKey.startsWith("dm:")) {
+          const friendId = chatKey.slice("dm:".length);
+          list = await fetchDmMessages(profile.id, friendId);
         }
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(ch);
-    };
-  }, [profile, activeCall, reloadCallChatMessages]);
-
-  const handleSendCallChatMessage = useCallback(
-    async (text: string) => {
-      if (!profile || !activeCall) return;
-      if (activeCall.kind === "group" && activeCall.groupId) {
-        const msg = await sendGroupMessage(profile.id, activeCall.groupId, text);
-        setCallChatMessages((prev) =>
-          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
-        );
-      } else if (activeCall.kind === "dm" && activeCall.friendProfile) {
-        const msg = await sendDmMessage(profile.id, activeCall.friendProfile.id, text);
-        setCallChatMessages((prev) =>
-          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
-        );
+        setMessagesByChatKey((prev) => ({ ...prev, [chatKey]: list }));
+      } catch (err) {
+        console.warn("[TafelVoice] Failed to load chat messages:", err);
+      } finally {
+        if (!silent) {
+          setLoadingChatKey((cur) => (cur === chatKey ? null : cur));
+        }
       }
     },
-    [profile, activeCall]
+    [profile]
+  );
+
+  const reloadOpenChats = useCallback(async () => {
+    const keys = Array.from(new Set([mainChatKey, callChatKey].filter(Boolean) as string[]));
+    await Promise.all(keys.map((k) => loadChatMessages(k, true)));
+  }, [mainChatKey, callChatKey, loadChatMessages]);
+
+  const reloadOpenChatsRef = useRef(reloadOpenChats);
+  reloadOpenChatsRef.current = reloadOpenChats;
+
+  useEffect(() => {
+    if (mainChatKey) {
+      loadChatMessages(mainChatKey, Boolean(messagesByChatKey[mainChatKey]));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainChatKey, profile?.id]);
+
+  useEffect(() => {
+    if (callChatKey && callChatKey !== mainChatKey) {
+      loadChatMessages(callChatKey, Boolean(messagesByChatKey[callChatKey]));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callChatKey, mainChatKey, profile?.id]);
+
+  const sendMessageForKey = useCallback(
+    async (chatKey: string | null, text: string, replyToId?: string | null) => {
+      if (!profile || !chatKey) return;
+      let msg: ChatMessage;
+      if (chatKey.startsWith("group:")) {
+        msg = await sendGroupMessage(profile.id, chatKey.slice("group:".length), text, replyToId);
+      } else if (chatKey.startsWith("dm:")) {
+        msg = await sendDmMessage(profile.id, chatKey.slice("dm:".length), text, replyToId);
+      } else {
+        return;
+      }
+      setMessagesByChatKey((prev) => {
+        const list = prev[chatKey] || [];
+        if (list.some((m) => m.id === msg.id)) return prev;
+        return { ...prev, [chatKey]: [...list, msg] };
+      });
+    },
+    [profile]
   );
 
   // Helper to send a one-shot call broadcast signal to another user's personal call channel
@@ -936,7 +934,7 @@ export function App() {
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
         (payload) => {
-          reloadMessages();
+          reloadOpenChatsRef.current();
           const row = payload.new as {
             sender_id?: string;
             recipient_id?: string | null;
@@ -975,6 +973,20 @@ export function App() {
           }
         }
       )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "messages" },
+        () => {
+          reloadOpenChatsRef.current();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "message_reactions" },
+        () => {
+          reloadOpenChatsRef.current();
+        }
+      )
       .subscribe();
 
     return () => {
@@ -985,31 +997,6 @@ export function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.id]);
-
-  // Keep messages & reactions realtime callback fresh when active conversation changes
-  useEffect(() => {
-    if (!profile) return;
-    const msgChannel = supabase
-      .channel(`tafelvoice:msgs:${activeNav}:${selectedDmFriendId || "none"}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "messages" },
-        () => {
-          reloadMessages();
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "message_reactions" },
-        () => {
-          reloadMessages();
-        }
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(msgChannel);
-    };
-  }, [profile, activeNav, selectedDmFriendId, reloadMessages]);
 
   // Clear unread counts when opening a DM or Group chat
   useEffect(() => {
@@ -1345,32 +1332,37 @@ export function App() {
     async (messageId: string, emoji: string, alreadyReacted: boolean) => {
       if (!profile) return;
       await toggleMessageReaction(messageId, profile.id, emoji, alreadyReacted);
-      await reloadMessages();
+      await reloadOpenChatsRef.current();
     },
-    [profile, reloadMessages]
+    [profile]
   );
 
-  const handleSendFileToCurrentChat = useCallback(
-    async (file: File) => {
-      if (!profile) return;
-      if (activeNav !== "dm" && activeGroup) {
-        const onlineMemberIds = groupMembers
+  const handleSendFileForKey = useCallback(
+    async (chatKey: string | null, file: File) => {
+      if (!profile || !chatKey) return;
+      if (chatKey.startsWith("group:")) {
+        const groupId = chatKey.slice("group:".length);
+        const members =
+          activeNav === groupId && groupMembers.length > 0
+            ? groupMembers
+            : await fetchGroupMembers(groupId);
+        const onlineMemberIds = members
           .filter((m) => m.user_id !== profile.id && getStatus(m.user_id) !== "offline")
           .map((m) => m.user_id);
         await fileTransfer.sendFileToUsers({
           file,
-          chatKey: `group:${activeGroup.id}`,
+          chatKey,
           isGroup: true,
-          groupId: activeGroup.id,
+          groupId,
           sender: profile,
           targetUserIds: onlineMemberIds,
         });
-      } else if (activeNav === "dm" && selectedDmFriend) {
-        const targetIds =
-          getStatus(selectedDmFriend.id) !== "offline" ? [selectedDmFriend.id] : [];
+      } else if (chatKey.startsWith("dm:")) {
+        const friendId = chatKey.slice("dm:".length);
+        const targetIds = getStatus(friendId) !== "offline" ? [friendId] : [];
         await fileTransfer.sendFileToUsers({
           file,
-          chatKey: `dm:${selectedDmFriend.id}`,
+          chatKey,
           isGroup: false,
           sender: profile,
           targetUserIds: targetIds,
@@ -1378,19 +1370,28 @@ export function App() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [profile, activeNav, activeGroup, groupMembers, selectedDmFriend, presenceMap, fileTransfer]
+    [profile, activeNav, groupMembers, presenceMap, fileTransfer]
+  );
+
+  const mainChatMessages = useMemo(
+    () => (mainChatKey ? messagesByChatKey[mainChatKey] || [] : []),
+    [mainChatKey, messagesByChatKey]
+  );
+
+  const callChatMessagesUnified = useMemo(
+    () => (callChatKey ? messagesByChatKey[callChatKey] || [] : []),
+    [callChatKey, messagesByChatKey]
   );
 
   const activeChatTransfers = useMemo(() => {
-    const key =
-      activeNav !== "dm" && activeGroup
-        ? `group:${activeGroup.id}`
-        : activeNav === "dm" && selectedDmFriend
-          ? `dm:${selectedDmFriend.id}`
-          : null;
-    if (!key) return [];
-    return transfers.filter((t) => t.chatKey === key);
-  }, [transfers, activeNav, activeGroup, selectedDmFriend]);
+    if (!mainChatKey) return [];
+    return transfers.filter((t) => t.chatKey === mainChatKey);
+  }, [transfers, mainChatKey]);
+
+  const callChatTransfers = useMemo(() => {
+    if (!callChatKey) return [];
+    return transfers.filter((t) => t.chatKey === callChatKey);
+  }, [transfers, callChatKey]);
 
   const getVoiceOccupants = (channelId: string): UserPresence[] => {
     return Array.from(presenceMap.values()).filter(
@@ -2099,7 +2100,13 @@ export function App() {
               title="Klicken für Status, Aktivität & Name#Tag"
               className="flex w-full items-center gap-3 rounded-xl bg-white/[0.03] px-2.5 py-2 text-left hover:bg-white/[0.07] transition-colors"
             >
-              <div className="relative shrink-0">
+              <div
+                className={`relative shrink-0 rounded-full transition-all duration-150 ${
+                  selfParticipant?.isSpeaking && !selfParticipant?.isMuted
+                    ? "ring-2 ring-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.85)] scale-[1.03]"
+                    : ""
+                }`}
+              >
                 <Avatar
                   name={profile.username}
                   color={profile.avatar_color}
@@ -2197,8 +2204,11 @@ export function App() {
           </div>
         </aside>
 
-        {/* Column 3: Main Content Area (Voice Stage / Chat / Friends) */}
-        <main className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+        {/* Column 3: Main Content Area (Voice Stage / Chat / Friends) with smooth transition */}
+        <main
+          key={`${mainView}:${activeNav}:${selectedDmFriendId || ""}`}
+          className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden tv-view-transition"
+        >
           {mainView === "voice" && activeCall ? (
             <VoiceStageView
               callMeta={activeCall}
@@ -2208,6 +2218,10 @@ export function App() {
               dspDisabled={dspDisabled}
               webcamQuality={prefs.webcamQuality}
               screenConfig={prefs.screenConfig}
+              camLayoutMode={prefs.camLayoutMode}
+              onChangeCamLayoutMode={(camLayoutMode) =>
+                setPrefs((p) => ({ ...p, camLayoutMode }))
+              }
               hasUpdateAvailable={Boolean(availableUpdate)}
               soundboardSettings={prefs.soundboardSettings}
               customSoundboardClips={customSoundboardClips}
@@ -2231,10 +2245,15 @@ export function App() {
               }}
               onlineInvitableFriends={onlineInvitableFriends}
               addingFriendToCall={addingFriendToCall}
-              chatMessages={callChatMessages}
-              chatLoading={loadingCallChat}
+              chatMessages={callChatMessagesUnified}
+              chatTransfers={callChatTransfers}
+              chatLoading={Boolean(callChatKey && loadingChatKey === callChatKey)}
               myUserId={profile.id}
-              onSendChatMessage={handleSendCallChatMessage}
+              onSendChatMessage={(text, replyToId) =>
+                sendMessageForKey(callChatKey, text, replyToId)
+              }
+              onToggleReaction={handleToggleReaction}
+              onSendChatFile={(file) => handleSendFileForKey(callChatKey, file)}
               onAddFriendToCall={handleAddFriendToCall}
               onDismissNotice={() => setMediaNotice(null)}
               onToggleFocus={(id) =>
@@ -2256,18 +2275,15 @@ export function App() {
               subtitle={`${activeGroup.name} · Invite-Code: ${activeGroup.invite_code}`}
               groupDescription={activeGroup.description}
               groupAccentColor={activeGroup.accent_color}
-              messages={messages}
+              messages={mainChatMessages}
               transfers={activeChatTransfers}
-              loading={loadingMessages}
+              loading={Boolean(mainChatKey && loadingChatKey === mainChatKey)}
               myUserId={profile.id}
-              onSendMessage={async (text, replyToId) => {
-                const msg = await sendGroupMessage(profile.id, activeGroup.id, text, replyToId);
-                setMessages((prev) =>
-                  prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
-                );
-              }}
+              onSendMessage={(text, replyToId) =>
+                sendMessageForKey(mainChatKey, text, replyToId)
+              }
               onToggleReaction={handleToggleReaction}
-              onSendFile={handleSendFileToCurrentChat}
+              onSendFile={(file) => handleSendFileForKey(mainChatKey, file)}
               onJoinGroupVoice={() => handleJoinGroupVoice(activeGroup)}
               isInThisVoice={activeCall?.groupId === activeGroup.id}
             />
@@ -2287,20 +2303,17 @@ export function App() {
                         ? "Bitte nicht stören"
                         : "Offline")
               }`}
-              messages={messages}
+              messages={mainChatMessages}
               transfers={activeChatTransfers}
-              loading={loadingMessages}
+              loading={Boolean(mainChatKey && loadingChatKey === mainChatKey)}
               myUserId={profile.id}
               dmFriend={selectedDmFriend}
               dmFriendStatus={getStatus(selectedDmFriend.id)}
-              onSendMessage={async (text, replyToId) => {
-                const msg = await sendDmMessage(profile.id, selectedDmFriend.id, text, replyToId);
-                setMessages((prev) =>
-                  prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
-                );
-              }}
+              onSendMessage={(text, replyToId) =>
+                sendMessageForKey(mainChatKey, text, replyToId)
+              }
               onToggleReaction={handleToggleReaction}
-              onSendFile={handleSendFileToCurrentChat}
+              onSendFile={(file) => handleSendFileForKey(mainChatKey, file)}
               onCallFriend={handleCallFriend}
             />
           ) : (
@@ -2328,6 +2341,17 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* Floating Picture-in-Picture (PiP) Mini-Cams when browsing Chat/Friends during an active Call */}
+      {activeCall && mainView !== "voice" && (
+        <CallPipOverlay
+          callMeta={activeCall}
+          snapshot={snapshot}
+          onReturnToCall={() => setMainView("voice")}
+          onToggleMute={() => manager.toggleMute()}
+          onLeaveCall={handleLeaveCall}
+        />
+      )}
 
       {/* Ringing Call Modal (Incoming & Outgoing) */}
       <CallOverlayModal

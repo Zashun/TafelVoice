@@ -161,6 +161,7 @@ export class TafelRoomManager {
     mode: "off",
     customImageDataUrl: null,
   };
+  private portraitFaceTrack = false;
 
   private rawLocalAudioStream: MediaStream | null = null;
   private voiceGate: VoiceGatePipeline | null = null;
@@ -1392,13 +1393,17 @@ export class TafelRoomManager {
     }
   }
 
-  async updateWebcamBackground(bg: WebcamBackgroundSettings): Promise<void> {
-    const prevMode = this.webcamBackground.mode;
-    this.webcamBackground = { ...bg };
+  async setPortraitFaceTrack(enabled: boolean): Promise<void> {
+    if (this.portraitFaceTrack === enabled) return;
+    this.portraitFaceTrack = enabled;
+    await this.syncWebcamPipeline();
+  }
 
+  private async syncWebcamPipeline(): Promise<void> {
     if (!this.rawLocalWebcamStream) return;
 
-    if (bg.mode === "off") {
+    const needsProcessor = this.webcamBackground.mode !== "off" || this.portraitFaceTrack;
+    if (!needsProcessor) {
       if (this.bgProcessor) {
         this.bgProcessor.dispose();
         this.bgProcessor = null;
@@ -1409,17 +1414,27 @@ export class TafelRoomManager {
       return;
     }
 
-    if (this.bgProcessor && prevMode !== "off") {
-      this.bgProcessor.updateSettings(bg);
+    if (this.bgProcessor) {
+      this.bgProcessor.updateSettings(this.webcamBackground);
+      this.bgProcessor.setPortraitFaceTrack(this.portraitFaceTrack);
       return;
     }
 
     const fps = VIDEO_QUALITY_PRESETS[this.webcamQuality].fps;
-    this.bgProcessor?.dispose();
-    this.bgProcessor = new WebcamBackgroundProcessor(this.rawLocalWebcamStream, bg, fps);
+    this.bgProcessor = new WebcamBackgroundProcessor(
+      this.rawLocalWebcamStream,
+      this.webcamBackground,
+      fps,
+      this.portraitFaceTrack
+    );
     this.localWebcamStream = this.bgProcessor.outputStream;
     await this.hotSwapWebcamTrack(this.localWebcamStream.getVideoTracks()[0]);
     this.emit();
+  }
+
+  async updateWebcamBackground(bg: WebcamBackgroundSettings): Promise<void> {
+    this.webcamBackground = { ...bg };
+    await this.syncWebcamPipeline();
   }
 
   /**
@@ -1467,9 +1482,14 @@ export class TafelRoomManager {
     this.rawLocalWebcamStream = rawStream;
 
     let finalStream = rawStream;
-    if (this.webcamBackground.mode !== "off") {
+    if (this.webcamBackground.mode !== "off" || this.portraitFaceTrack) {
       const fps = VIDEO_QUALITY_PRESETS[this.webcamQuality].fps;
-      this.bgProcessor = new WebcamBackgroundProcessor(rawStream, this.webcamBackground, fps);
+      this.bgProcessor = new WebcamBackgroundProcessor(
+        rawStream,
+        this.webcamBackground,
+        fps,
+        this.portraitFaceTrack
+      );
       finalStream = this.bgProcessor.outputStream;
     } else {
       this.bgProcessor = null;
