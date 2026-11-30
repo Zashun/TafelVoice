@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
-import { Loader2, Palette, Trash2, Upload, X } from "lucide-react";
-import { uploadAvatarBlob } from "../lib/imageUpload";
+import { Image as ImageIcon, Loader2, Palette, Trash2, Upload, X } from "lucide-react";
+import { uploadAvatarBlob, uploadGroupBannerImage } from "../lib/imageUpload";
 import { updateGroupCustomization } from "../lib/socialApi";
 import { Group } from "../types/social";
 import { Avatar } from "./Avatar";
@@ -29,11 +29,14 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
   const [description, setDescription] = useState(group?.description || "");
   const [accentColor, setAccentColor] = useState(group?.accent_color || "#6366f1");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(group?.avatar_url || null);
+  const [bannerUrl, setBannerUrl] = useState<string | null>(group?.banner_url || null);
   const [uploading, setUploading] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bannerInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!group) return null;
 
@@ -52,10 +55,29 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
     try {
       const url = await uploadAvatarBlob("groups", group.id, blob, contentType, ext);
       setAvatarUrl(url);
+      // Immediately persist avatar_url so rail & header update live
+      const updated = await updateGroupCustomization(group.id, { avatar_url: url });
+      onUpdated(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload fehlgeschlagen.");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleBannerChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+    setError(null);
+    setUploadingBanner(true);
+    try {
+      const url = await uploadGroupBannerImage(group.id, file);
+      setBannerUrl(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Banner-Upload fehlgeschlagen.");
+    } finally {
+      setUploadingBanner(false);
     }
   };
 
@@ -70,6 +92,7 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
         description: description.trim() || null,
         accent_color: accentColor,
         avatar_url: avatarUrl,
+        banner_url: bannerUrl,
       });
       onUpdated(updated);
       onClose();
@@ -86,7 +109,7 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-white/10 bg-[#13161f] p-6 shadow-2xl"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-white/10 bg-[#13161f] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-white/[0.07] pb-3.5">
@@ -158,6 +181,57 @@ export function GroupSettingsModal({ group, onClose, onUpdated }: GroupSettingsM
                 )}
               </div>
             </div>
+          </div>
+
+          {/* Group Banner Image */}
+          <div className="rounded-xl border border-white/[0.07] bg-[#0d0f14]/80 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                <ImageIcon className="h-3.5 w-3.5 text-indigo-400" />
+                Gruppen-Bannerbild (optional)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={bannerInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleBannerChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingBanner}
+                  onClick={() => bannerInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.08] px-2.5 py-1 text-[11px] font-medium text-zinc-100 hover:bg-white/15 disabled:opacity-50"
+                >
+                  {uploadingBanner ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Upload className="h-3 w-3" />
+                  )}
+                  <span>{uploadingBanner ? "Lädt…" : "Banner wählen"}</span>
+                </button>
+                {bannerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setBannerUrl(null)}
+                    className="rounded-lg bg-rose-500/15 p-1 text-rose-300 hover:bg-rose-500/25"
+                    title="Banner entfernen"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {bannerUrl ? (
+              <div className="overflow-hidden rounded-lg border border-white/10">
+                <img src={bannerUrl} alt="Gruppen-Banner" className="h-24 w-full object-cover" />
+              </div>
+            ) : (
+              <div className="flex h-14 items-center justify-center rounded-lg border border-dashed border-white/10 text-[11px] text-zinc-500">
+                Wird oben über den Kanälen deiner Gruppe angezeigt (800×240 px)
+              </div>
+            )}
           </div>
 
           <label className="block">

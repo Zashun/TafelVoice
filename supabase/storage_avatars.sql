@@ -1,5 +1,5 @@
 -- =============================================================================
--- TafelVoice v1.3.0 - Profile Avatars, Group Customization & Storage RLS
+-- TafelVoice v1.5.0 - Profile Avatars, Group Avatars & Banners + Storage RLS
 -- Run this script once in the Supabase SQL Editor.
 -- =============================================================================
 
@@ -9,6 +9,7 @@ alter table public.profiles
 
 alter table public.groups
   add column if not exists avatar_url text,
+  add column if not exists banner_url text,
   add column if not exists description text,
   add column if not exists accent_color text default '#6366f1';
 
@@ -18,16 +19,16 @@ values (
   'avatars',
   'avatars',
   true,
-  2097152, -- 2 MB limit
+  5242880, -- 5 MB limit (for avatars + group banners)
   array['image/jpeg', 'image/png', 'image/webp']
 )
 on conflict (id) do update
 set
   public = true,
-  file_size_limit = 2097152,
+  file_size_limit = 5242880,
   allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
 
--- 3. Storage RLS Policies for bucket `avatars`
+-- 3. Storage RLS Policies for bucket `avatars` (users/, profiles/ & groups/)
 drop policy if exists "Avatars are publicly readable" on storage.objects;
 create policy "Avatars are publicly readable"
   on storage.objects for select
@@ -40,8 +41,9 @@ create policy "Users can upload own avatar"
   to authenticated
   with check (
     bucket_id = 'avatars' and (
-      (storage.foldername(name))[1] = 'users' and
-      (storage.foldername(name))[2] = auth.uid()::text
+      ((storage.foldername(name))[1] in ('users', 'profiles') and (storage.foldername(name))[2] = auth.uid()::text)
+      or
+      ((storage.foldername(name))[1] = 'groups')
     )
   );
 
@@ -51,14 +53,16 @@ create policy "Users can update own avatar"
   to authenticated
   using (
     bucket_id = 'avatars' and (
-      (storage.foldername(name))[1] = 'users' and
-      (storage.foldername(name))[2] = auth.uid()::text
+      ((storage.foldername(name))[1] in ('users', 'profiles') and (storage.foldername(name))[2] = auth.uid()::text)
+      or
+      ((storage.foldername(name))[1] = 'groups')
     )
   )
   with check (
     bucket_id = 'avatars' and (
-      (storage.foldername(name))[1] = 'users' and
-      (storage.foldername(name))[2] = auth.uid()::text
+      ((storage.foldername(name))[1] in ('users', 'profiles') and (storage.foldername(name))[2] = auth.uid()::text)
+      or
+      ((storage.foldername(name))[1] = 'groups')
     )
   );
 
@@ -68,30 +72,10 @@ create policy "Users can delete own avatar"
   to authenticated
   using (
     bucket_id = 'avatars' and (
-      (storage.foldername(name))[1] = 'users' and
-      (storage.foldername(name))[2] = auth.uid()::text
+      ((storage.foldername(name))[1] in ('users', 'profiles') and (storage.foldername(name))[2] = auth.uid()::text)
+      or
+      ((storage.foldername(name))[1] = 'groups')
     )
   );
 
 drop policy if exists "Group owners can manage group avatars" on storage.objects;
-create policy "Group owners can manage group avatars"
-  on storage.objects for all
-  to authenticated
-  using (
-    bucket_id = 'avatars' and
-    (storage.foldername(name))[1] = 'groups' and
-    exists (
-      select 1 from public.groups g
-      where g.id::text = (storage.foldername(name))[2]
-        and g.owner_id = auth.uid()
-    )
-  )
-  with check (
-    bucket_id = 'avatars' and
-    (storage.foldername(name))[1] = 'groups' and
-    exists (
-      select 1 from public.groups g
-      where g.id::text = (storage.foldername(name))[2]
-        and g.owner_id = auth.uid()
-    )
-  );

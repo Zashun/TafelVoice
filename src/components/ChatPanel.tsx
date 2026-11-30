@@ -8,12 +8,15 @@ import {
   Hash,
   Paperclip,
   Phone,
+  Pin,
   Play,
   Plus,
   Reply,
   Send,
   Smile,
   UploadCloud,
+  UserPlus,
+  Users,
   Video,
   Volume2,
   X,
@@ -35,6 +38,7 @@ interface ChatPanelProps {
   mode: "dm" | "group";
   title: string;
   subtitle?: string;
+  channelIcon?: string | null;
   compact?: boolean;
   groupDescription?: string | null;
   groupAccentColor?: string | null;
@@ -46,10 +50,24 @@ interface ChatPanelProps {
   dmFriendStatus?: PresenceStatus;
   onSendMessage: (content: string, replyToId?: string | null) => Promise<void>;
   onToggleReaction: (messageId: string, emoji: string, alreadyReacted: boolean) => Promise<void>;
+  onTogglePin?: (messageId: string, nextPinned: boolean) => Promise<void>;
+  onJoinInviteCode?: (code: string) => Promise<void>;
+  onOpenInviteFriends?: () => void;
   onSendFile: (file: File) => Promise<void>;
   onCallFriend?: (friend: Profile, withVideo?: boolean) => void;
   onJoinGroupVoice?: () => void;
   isInThisVoice?: boolean;
+}
+
+export function buildGroupInviteMessage(inviteCode: string, groupName: string): string {
+  return `[TAFEL_INVITE:${inviteCode}:${groupName.replace(/\]/g, "")}]`;
+}
+
+function parseGroupInviteMessage(rawText: unknown): { code: string; groupName: string } | null {
+  const text = typeof rawText === "string" ? rawText.trim() : "";
+  const m = text.match(/^\[TAFEL_INVITE:([A-Z0-9]{4,16}):(.+)\]$/i);
+  if (!m) return null;
+  return { code: m[1].toUpperCase(), groupName: m[2].trim() };
 }
 
 function formatTime(iso: string): string {
@@ -202,6 +220,7 @@ export function ChatPanel({
   mode,
   title,
   subtitle,
+  channelIcon,
   compact = false,
   groupDescription,
   groupAccentColor,
@@ -213,6 +232,9 @@ export function ChatPanel({
   dmFriendStatus,
   onSendMessage,
   onToggleReaction,
+  onTogglePin,
+  onJoinInviteCode,
+  onOpenInviteFriends,
   onSendFile,
   onCallFriend,
   onJoinGroupVoice,
@@ -226,6 +248,13 @@ export function ChatPanel({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
   const [inputEmojiOpen, setInputEmojiOpen] = useState(false);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const [joiningInviteCode, setJoiningInviteCode] = useState<string | null>(null);
+
+  const pinnedMessages = useMemo(
+    () => messages.filter((m) => Boolean(m.is_pinned)),
+    [messages]
+  );
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -390,13 +419,17 @@ export function ChatPanel({
 
       {/* Full Chat Header (omitted in compact In-Call Drawer mode) */}
       {!compact && (
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#11141c] px-5">
+        <header className="relative flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#11141c] px-5">
           <div className="flex items-center gap-2.5 min-w-0">
             {mode === "group" ? (
-              <Hash
-                className="h-5 w-5 shrink-0"
-                style={{ color: groupAccentColor || "#a1a1aa" }}
-              />
+              channelIcon ? (
+                <span className="text-lg shrink-0">{channelIcon}</span>
+              ) : (
+                <Hash
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: groupAccentColor || "#a1a1aa" }}
+                />
+              )
             ) : dmFriend ? (
               <div className="relative">
                 <Avatar
@@ -429,6 +462,87 @@ export function ChatPanel({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Pinned Messages Button + Popover */}
+            <div className="relative" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => setPinsOpen((v) => !v)}
+                title="Angepinnte Nachrichten anzeigen"
+                className={`relative inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  pinsOpen || pinnedMessages.length > 0
+                    ? "border-amber-500/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                    : "border-white/10 bg-white/[0.05] text-zinc-300 hover:bg-white/10"
+                }`}
+              >
+                <Pin className="h-3.5 w-3.5" />
+                {pinnedMessages.length > 0 && (
+                  <span className="font-mono text-[11px] font-bold">{pinnedMessages.length}</span>
+                )}
+              </button>
+
+              {pinsOpen && (
+                <div className="absolute right-0 top-11 z-50 w-80 rounded-2xl border border-white/10 bg-[#151924] p-3.5 shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-white/[0.07] pb-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <Pin className="h-3.5 w-3.5 text-amber-400" />
+                      Angepinnte Nachrichten ({pinnedMessages.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPinsOpen(false)}
+                      className="rounded p-0.5 text-zinc-400 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 max-h-64 space-y-2 overflow-y-auto">
+                    {pinnedMessages.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-zinc-500">
+                        Noch keine Nachrichten angepinnt.
+                      </div>
+                    ) : (
+                      pinnedMessages.map((pm) => (
+                        <div
+                          key={`pin-${pm.id}`}
+                          className="rounded-xl border border-white/[0.07] bg-[#0d0f14] p-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-zinc-100">
+                              {pm.sender?.username || "Teilnehmer"}
+                            </span>
+                            {onTogglePin && (
+                              <button
+                                type="button"
+                                onClick={() => onTogglePin(pm.id, false)}
+                                className="text-[10px] text-rose-400 hover:text-rose-300"
+                              >
+                                Lösen
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-1 whitespace-pre-wrap break-words text-zinc-300">
+                            {pm.content}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {mode === "group" && onOpenInviteFriends && (
+              <button
+                type="button"
+                onClick={onOpenInviteFriends}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Freunde einladen</span>
+              </button>
+            )}
+
             {mode === "dm" && dmFriend && onCallFriend && (
               <>
                 <button
@@ -680,6 +794,18 @@ export function ChatPanel({
                   >
                     <Reply className="h-3.5 w-3.5" />
                   </button>
+                  {onTogglePin && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePin(m.id, !m.is_pinned)}
+                      title={m.is_pinned ? "Nachricht lösen" : "Nachricht anpinnen"}
+                      className={`flex h-6 w-6 items-center justify-center rounded-lg hover:bg-white/10 ${
+                        m.is_pinned ? "text-amber-400" : "text-zinc-300 hover:text-white"
+                      }`}
+                    >
+                      <Pin className="h-3.5 w-3.5" />
+                    </button>
+                  )}
 
                   {reactionPickerMsgId === m.id && (
                     <EmojiPickerPopover
@@ -721,15 +847,68 @@ export function ChatPanel({
                       <span className="font-mono text-[10px] text-zinc-500">#{m.sender.tag}</span>
                     )}
                     <span className="text-[10px] text-zinc-500">{formatTime(m.created_at)}</span>
+                    {m.is_pinned && (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-amber-300">
+                        <Pin className="h-2.5 w-2.5" />
+                        Angepinnt
+                      </span>
+                    )}
                   </div>
 
-                  <p
-                    className={`mt-0.5 whitespace-pre-wrap break-words leading-relaxed text-zinc-200 ${
-                      compact ? "text-xs" : "text-sm"
-                    }`}
-                  >
-                    {renderMessageText(m.content)}
-                  </p>
+                  {(() => {
+                    const inviteCard = parseGroupInviteMessage(m.content);
+                    if (inviteCard) {
+                      return (
+                        <div className="mt-1.5 max-w-xs rounded-2xl border border-indigo-500/35 bg-indigo-500/[0.08] p-3.5 space-y-2.5">
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300">
+                              <Users className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                                Gruppen-Einladung
+                              </div>
+                              <div className="truncate text-sm font-bold text-white">
+                                {inviteCard.groupName}
+                              </div>
+                            </div>
+                          </div>
+                          {onJoinInviteCode && (
+                            <button
+                              type="button"
+                              disabled={joiningInviteCode === inviteCard.code}
+                              onClick={async () => {
+                                setJoiningInviteCode(inviteCard.code);
+                                try {
+                                  await onJoinInviteCode(inviteCard.code);
+                                } finally {
+                                  setJoiningInviteCode(null);
+                                }
+                              }}
+                              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-400 disabled:opacity-50 transition-colors"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              <span>
+                                {joiningInviteCode === inviteCard.code
+                                  ? "Trete bei…"
+                                  : "Gruppe beitreten"}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <p
+                        className={`mt-0.5 whitespace-pre-wrap break-words leading-relaxed text-zinc-200 ${
+                          compact ? "text-xs" : "text-sm"
+                        }`}
+                      >
+                        {renderMessageText(m.content)}
+                      </p>
+                    );
+                  })()}
 
                   {/* Direct Image / GIF / Meme URL Previews */}
                   {imageLinks.length > 0 && (

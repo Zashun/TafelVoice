@@ -3,6 +3,8 @@ import {
   ChatMessage,
   FriendItem,
   Group,
+  GroupChannel,
+  GroupChannelType,
   GroupMember,
   MessageReaction,
   Profile,
@@ -178,10 +180,23 @@ export async function fetchMyGroups(): Promise<Group[]> {
 }
 
 export async function fetchGroupMembers(groupId: string): Promise<GroupMember[]> {
-  const { data: rows, error } = await supabase
+  let { data: rows, error } = await supabase
     .from("group_members")
-    .select("group_id, user_id, role")
+    .select("group_id, user_id, role, role_title, role_color")
     .eq("group_id", groupId);
+
+  if (error && (error.message.includes("role_title") || error.message.includes("role_color"))) {
+    const fallback = await supabase
+      .from("group_members")
+      .select("group_id, user_id, role")
+      .eq("group_id", groupId);
+    rows = (fallback.data || []).map((r) => ({
+      ...r,
+      role_title: null,
+      role_color: null,
+    }));
+    error = fallback.error;
+  }
 
   if (error) throw new Error(error.message);
   if (!rows || rows.length === 0) return [];
@@ -198,13 +213,15 @@ export async function fetchGroupMembers(groupId: string): Promise<GroupMember[]>
   );
 
   return rows
-    .map((r) => {
+    .map((r): GroupMember | null => {
       const profile = profileMap.get(r.user_id);
       if (!profile) return null;
       return {
         group_id: r.group_id,
         user_id: r.user_id,
         role: r.role as "owner" | "member",
+        role_title: r.role_title ?? null,
+        role_color: r.role_color ?? null,
         profile,
       };
     })
@@ -272,18 +289,173 @@ export async function updateGroupCustomization(
     name?: string;
     voice_channel_name?: string;
     avatar_url?: string | null;
+    banner_url?: string | null;
     description?: string | null;
     accent_color?: string | null;
   }
 ): Promise<Group> {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from("groups")
     .update(patch)
     .eq("id", groupId)
     .select("*")
     .single();
+  if (error && error.message.includes("banner_url")) {
+    const { banner_url: _omit, ...rest } = patch;
+    const retry = await supabase.from("groups").update(rest).eq("id", groupId).select("*").single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
   return data as Group;
+}
+
+export async function fetchGroupChannels(group: Group): Promise<GroupChannel[]> {
+  const { data, error } = await supabase
+    .from("group_channels")
+    .select("*")
+    .eq("group_id", group.id)
+    .order("position", { ascending: true })
+    .order("created_at", { ascending: true });
+
+  if (!error && data && data.length > 0) {
+    return data as GroupChannel[];
+  }
+
+  // Graceful virtual fallback if supabase/group_channels.sql hasn't been executed yet
+  return [
+    {
+      id: `default-text-${group.id}`,
+      group_id: group.id,
+      name: "allgemein",
+      type: "text",
+      icon: "💬",
+      bitrate_kbps: 256,
+      user_limit: 0,
+      position: 0,
+    },
+    {
+      id: `default-voice-${group.id}`,
+      group_id: group.id,
+      name: group.voice_channel_name || "Lobby / Zocken",
+      type: "voice",
+      icon: "🔊",
+      bitrate_kbps: 256,
+      user_limit: 0,
+      position: 0,
+    },
+  ];
+}
+
+export async function createGroupChannel(
+  groupId: string,
+  input: {
+    name: string;
+    type: GroupChannelType;
+    icon?: string | null;
+    bitrate_kbps?: number;
+    user_limit?: number;
+    position?: number;
+  }
+): Promise<GroupChannel> {
+  const { data, error } = await supabase
+    .from("group_channels")
+    .insert({
+      group_id: groupId,
+      name: input.name.trim(),
+      type: input.type,
+      icon: input.icon || (input.type === "voice" ? "🔊" : "💬"),
+      bitrate_kbps: input.bitrate_kbps ?? 256,
+      user_limit: input.user_limit ?? 0,
+      position: input.position ?? 0,
+    })
+    .select("*")
+    .single();
+  if (error) {
+    throw new Error(
+      error.message.includes("group_channels")
+        ? "Bitte führe einmalig supabase/group_channels.sql im Supabase SQL Editor aus."
+        : error.message
+    );
+  }
+  return data as GroupChannel;
+}
+
+export async function updateGroupChannel(
+  channelId: string,
+  patch: {
+    name?: string;
+    icon?: string | null;
+    bitrate_kbps?: number;
+    user_limit?: number;
+  }
+): Promise<GroupChannel> {
+  const { data, error } = await supabase
+    .from("group_channels")
+    .update(patch)
+    .eq("id", channelId)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data as GroupChannel;
+}
+
+export async function deleteGroupChannel(channelId: string): Promise<void> {
+  const { error } = await supabase.from("group_channels").delete().eq("id", channelId);
+  if (error) throw new Error(error.message);
+}
+
+export async function updateGroupMemberRole(
+  groupId: string,
+  userId: string,
+  roleTitle: string | null,
+  roleColor: string | null
+): Promise<void> {
+  const { error } = await supabase
+    .from("group_members")
+    .update({
+      role_title: roleTitle?.trim() || null,
+      role_color: roleColor || null,
+    })
+    .eq("group_id", groupId)
+    .eq("user_id", userId);
+  if (error) throw new Error(error.message);
+}
+
+export async function removeGroupMember(groupId: string, userId: string): Promise<void> {
+  const { error } = await supabase
+    .from("group_members")
+    .delete()
+    .eq("group_id", groupId)
+    .eq("user_id", userId);
+  if (error) throw new Error(error.message);
+}
+
+export async function regenerateGroupInviteCode(groupId: string): Promise<string> {
+  const { data, error } = await supabase.rpc("regenerate_group_invite_code", {
+    target_group_id: groupId,
+  });
+  if (!error && typeof data === "string") return data;
+
+  // Fallback direct update for owners if RPC wasn't created yet
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const arr = new Uint8Array(6);
+  crypto.getRandomValues(arr);
+  const newCode = Array.from(arr, (b) => chars[b % chars.length]).join("");
+  const { error: updErr } = await supabase
+    .from("groups")
+    .update({ invite_code: newCode })
+    .eq("id", groupId);
+  if (updErr) throw new Error(updErr.message);
+  return newCode;
+}
+
+export async function togglePinMessage(messageId: string, isPinned: boolean): Promise<void> {
+  const { error } = await supabase
+    .from("messages")
+    .update({ is_pinned: isPinned })
+    .eq("id", messageId);
+  if (error) throw new Error(error.message);
 }
 
 async function attachSendersAndReactions(messages: ChatMessage[]): Promise<ChatMessage[]> {
@@ -366,13 +538,38 @@ export async function fetchDmMessages(
   return attachSendersAndReactions((data || []) as ChatMessage[]);
 }
 
-export async function fetchGroupMessages(groupId: string): Promise<ChatMessage[]> {
-  const { data, error } = await supabase
+export async function fetchGroupMessages(
+  groupId: string,
+  channelId?: string | null,
+  includeUnassigned = true
+): Promise<ChatMessage[]> {
+  const isRealChannel = Boolean(channelId && !channelId.startsWith("default-"));
+  let query = supabase
     .from("messages")
     .select("*")
     .eq("group_id", groupId)
     .order("created_at", { ascending: true })
     .limit(120);
+
+  if (isRealChannel && channelId) {
+    if (includeUnassigned) {
+      query = query.or(`channel_id.eq.${channelId},channel_id.is.null`);
+    } else {
+      query = query.eq("channel_id", channelId);
+    }
+  }
+
+  let { data, error } = await query;
+  if (error && error.message.includes("channel_id")) {
+    const retry = await supabase
+      .from("messages")
+      .select("*")
+      .eq("group_id", groupId)
+      .order("created_at", { ascending: true })
+      .limit(120);
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(error.message);
   return attachSendersAndReactions((data || []) as ChatMessage[]);
@@ -410,8 +607,10 @@ export async function sendGroupMessage(
   myUserId: string,
   groupId: string,
   content: string,
-  replyToId?: string | null
+  replyToId?: string | null,
+  channelId?: string | null
 ): Promise<ChatMessage> {
+  const isRealChannel = Boolean(channelId && !channelId.startsWith("default-"));
   const row: Record<string, unknown> = {
     sender_id: myUserId,
     recipient_id: null,
@@ -419,10 +618,12 @@ export async function sendGroupMessage(
     content: content.trim(),
   };
   if (replyToId) row.reply_to_id = replyToId;
+  if (isRealChannel && channelId) row.channel_id = channelId;
 
   let { data, error } = await supabase.from("messages").insert(row).select("*").single();
-  if (error && replyToId && error.message.includes("reply_to_id")) {
-    delete row.reply_to_id;
+  if (error && (error.message.includes("reply_to_id") || error.message.includes("channel_id"))) {
+    if (error.message.includes("reply_to_id")) delete row.reply_to_id;
+    if (error.message.includes("channel_id")) delete row.channel_id;
     const retry = await supabase.from("messages").insert(row).select("*").single();
     data = retry.data;
     error = retry.error;

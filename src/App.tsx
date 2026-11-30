@@ -17,11 +17,13 @@ import {
   Mic,
   MicOff,
   Palette,
+  Pencil,
   Phone,
   PhoneOff,
   Plus,
   Radio,
   Sliders,
+  UserPlus,
   Users,
   Video,
   Volume2,
@@ -31,10 +33,13 @@ import { AuthView } from "./components/AuthView";
 import { Avatar } from "./components/Avatar";
 import { CallOverlayModal } from "./components/CallOverlayModal";
 import { CallPipOverlay } from "./components/CallPipOverlay";
-import { ChatPanel } from "./components/ChatPanel";
+import { ChannelModal } from "./components/ChannelModal";
+import { ChatPanel, buildGroupInviteMessage } from "./components/ChatPanel";
 import { FriendsDashboard } from "./components/FriendsDashboard";
+import { GroupMembersSidebar } from "./components/GroupMembersSidebar";
 import { GroupModal } from "./components/GroupModal";
 import { GroupSettingsModal } from "./components/GroupSettingsModal";
+import { InviteFriendsModal } from "./components/InviteFriendsModal";
 import { ParticipantAudioElement } from "./components/ParticipantAudioElement";
 import { ScreenshareSetupModal } from "./components/ScreenshareSetupModal";
 import { SettingsModal } from "./components/SettingsModal";
@@ -53,19 +58,27 @@ import { soundManager } from "./lib/soundManager";
 import {
   acceptFriendRequest,
   createGroup,
+  createGroupChannel,
   deleteFriendship,
+  deleteGroupChannel,
   ensureOwnProfile,
   fetchDmMessages,
   fetchFriends,
+  fetchGroupChannels,
   fetchGroupMembers,
   fetchGroupMessages,
   fetchMyGroups,
   joinGroupByInvite,
   leaveGroup,
+  regenerateGroupInviteCode,
+  removeGroupMember,
   sendDmMessage,
   sendFriendRequestByTag,
   sendGroupMessage,
   toggleMessageReaction,
+  togglePinMessage,
+  updateGroupChannel,
+  updateGroupMemberRole,
 } from "./lib/socialApi";
 import { supabase } from "./lib/supabase";
 import {
@@ -85,6 +98,8 @@ import {
   ChatMessage,
   FriendItem,
   Group,
+  GroupChannel,
+  GroupChannelType,
   GroupMember,
   GroupUpgradePayload,
   ManualStatus,
@@ -230,9 +245,18 @@ export function App() {
   const [friends, setFriends] = useState<FriendItem[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupMembers, setGroupMembers] = useState<GroupMember[]>([]);
+  const [groupChannels, setGroupChannels] = useState<GroupChannel[]>([]);
+  const [activeTextChannelId, setActiveTextChannelId] = useState<string | null>(null);
   const [presenceMap, setPresenceMap] = useState<Map<string, UserPresence>>(new Map());
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [channelModalState, setChannelModalState] = useState<{
+    open: boolean;
+    mode: "create" | "edit";
+    type: GroupChannelType;
+    channel: GroupChannel | null;
+  }>({ open: false, mode: "create", type: "text", channel: null });
   const [screenshareModalOpen, setScreenshareModalOpen] = useState(false);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [copiedHandle, setCopiedHandle] = useState(false);
@@ -298,7 +322,7 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.4.2");
+  const [appVersion, setAppVersion] = useState("1.5.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -605,21 +629,54 @@ export function App() {
     };
   }, [session, reloadSocialData]);
 
-  // Load Group Members whenever a group is selected
-  useEffect(() => {
-    if (activeNav === "dm" || !profile) {
-      setGroupMembers([]);
-      return;
-    }
-    fetchGroupMembers(activeNav)
-      .then(setGroupMembers)
-      .catch(() => setGroupMembers([]));
-  }, [activeNav, profile]);
-
   // Load Chat Messages for active DM or Group
   const activeGroup = useMemo(
     () => (activeNav === "dm" ? null : groups.find((g) => g.id === activeNav) || null),
     [activeNav, groups]
+  );
+
+  const reloadActiveGroupDetails = useCallback(async (grp: Group | null) => {
+    if (!grp) {
+      setGroupMembers([]);
+      setGroupChannels([]);
+      setActiveTextChannelId(null);
+      return;
+    }
+    try {
+      const [mList, cList] = await Promise.all([
+        fetchGroupMembers(grp.id),
+        fetchGroupChannels(grp),
+      ]);
+      setGroupMembers(mList);
+      setGroupChannels(cList);
+      const firstText = cList.find((c) => c.type === "text") || null;
+      setActiveTextChannelId((prev) =>
+        prev && cList.some((c) => c.id === prev && c.type === "text")
+          ? prev
+          : firstText?.id || null
+      );
+    } catch {
+      setGroupMembers([]);
+    }
+  }, []);
+
+  // Load Group Members & Channels whenever a group is selected
+  useEffect(() => {
+    if (!profile) return;
+    reloadActiveGroupDetails(activeGroup);
+  }, [activeGroup, profile, reloadActiveGroupDetails]);
+
+  const textChannels = useMemo(
+    () => groupChannels.filter((c) => c.type === "text"),
+    [groupChannels]
+  );
+  const voiceChannels = useMemo(
+    () => groupChannels.filter((c) => c.type === "voice"),
+    [groupChannels]
+  );
+  const activeTextChannel = useMemo(
+    () => textChannels.find((c) => c.id === activeTextChannelId) || textChannels[0] || null,
+    [textChannels, activeTextChannelId]
   );
 
   const selectedDmFriend = useMemo(() => {
@@ -628,17 +685,26 @@ export function App() {
   }, [selectedDmFriendId, friends]);
 
   const mainChatKey = useMemo(() => {
-    if (activeNav !== "dm" && activeGroup) return `group:${activeGroup.id}`;
+    if (activeNav !== "dm" && activeGroup) {
+      return activeTextChannel
+        ? `group:${activeGroup.id}:${activeTextChannel.id}`
+        : `group:${activeGroup.id}`;
+    }
     if (activeNav === "dm" && selectedDmFriend) return `dm:${selectedDmFriend.id}`;
     return null;
-  }, [activeNav, activeGroup, selectedDmFriend]);
+  }, [activeNav, activeGroup, activeTextChannel, selectedDmFriend]);
 
   const callChatKey = useMemo(() => {
     if (!activeCall) return null;
-    if (activeCall.kind === "group" && activeCall.groupId) return `group:${activeCall.groupId}`;
+    if (activeCall.kind === "group" && activeCall.groupId) {
+      if (activeGroup?.id === activeCall.groupId && activeTextChannel) {
+        return `group:${activeCall.groupId}:${activeTextChannel.id}`;
+      }
+      return `group:${activeCall.groupId}`;
+    }
     if (activeCall.kind === "dm" && activeCall.friendProfile) return `dm:${activeCall.friendProfile.id}`;
     return null;
-  }, [activeCall]);
+  }, [activeCall, activeGroup?.id, activeTextChannel]);
 
   const loadChatMessages = useCallback(
     async (chatKey: string, silent = false) => {
@@ -647,8 +713,14 @@ export function App() {
       try {
         let list: ChatMessage[] = [];
         if (chatKey.startsWith("group:")) {
-          const groupId = chatKey.slice("group:".length);
-          list = await fetchGroupMessages(groupId);
+          const parts = chatKey.split(":");
+          const groupId = parts[1];
+          const channelId = parts[2] || null;
+          const isDefaultText =
+            !channelId ||
+            channelId.startsWith("default-") ||
+            textChannels[0]?.id === channelId;
+          list = await fetchGroupMessages(groupId, channelId, isDefaultText);
         } else if (chatKey.startsWith("dm:")) {
           const friendId = chatKey.slice("dm:".length);
           list = await fetchDmMessages(profile.id, friendId);
@@ -662,7 +734,7 @@ export function App() {
         }
       }
     },
-    [profile]
+    [profile, textChannels]
   );
 
   const reloadOpenChats = useCallback(async () => {
@@ -692,7 +764,10 @@ export function App() {
       if (!profile || !chatKey) return;
       let msg: ChatMessage;
       if (chatKey.startsWith("group:")) {
-        msg = await sendGroupMessage(profile.id, chatKey.slice("group:".length), text, replyToId);
+        const parts = chatKey.split(":");
+        const groupId = parts[1];
+        const channelId = parts[2] || null;
+        msg = await sendGroupMessage(profile.id, groupId, text, replyToId, channelId);
       } else if (chatKey.startsWith("dm:")) {
         msg = await sendDmMessage(profile.id, chatKey.slice("dm:".length), text, replyToId);
       } else {
@@ -928,6 +1003,20 @@ export function App() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "group_members" },
+        () => {
+          reloadSocialData(profile.id);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "groups" },
+        () => {
+          reloadSocialData(profile.id);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "group_channels" },
         () => {
           reloadSocialData(profile.id);
         }
@@ -1226,25 +1315,49 @@ export function App() {
     await sendCallBroadcast(out.target.id, "call-cancelled", { callId: out.payload.callId });
   }, [outgoingCall, sendCallBroadcast]);
 
-  // Join permanent Group Voice Channel with 1 click
+  // Join permanent Group Voice Channel (supports multiple voice channels & user limits)
   const handleJoinGroupVoice = useCallback(
-    async (group: Group) => {
-      const channelId = `group:${group.id}`;
+    async (group: Group, channel?: GroupChannel | null) => {
+      const targetChannel = channel || voiceChannels[0] || null;
+      const isDefaultFallback = !targetChannel || targetChannel.id.startsWith("default-");
+      const channelId = isDefaultFallback
+        ? `group:${group.id}`
+        : `group:${group.id}:${targetChannel.id}`;
+
       if (activeCall?.channelId === channelId) {
         setMainView("voice");
         return;
       }
+
+      if (targetChannel && targetChannel.user_limit > 0) {
+        const currentOccupants = Array.from(presenceMap.values()).filter(
+          (p) => p.activeVoiceChannelId === channelId && p.userId !== profile?.id
+        ).length;
+        if (currentOccupants >= targetChannel.user_limit) {
+          setCallToast(
+            `Sprachkanal „${targetChannel.name}“ ist voll (${targetChannel.user_limit}/${targetChannel.user_limit}).`
+          );
+          window.setTimeout(() => setCallToast(null), 4000);
+          return;
+        }
+      }
+
+      const vcName = targetChannel?.name || group.voice_channel_name || "Lobby / Zocken";
+      const roomName = isDefaultFallback
+        ? `grp-${group.id.slice(0, 18)}`
+        : `grp-${targetChannel.id.slice(0, 18)}`;
+
       await enterVoiceRoom({
         kind: "group",
         channelId,
-        title: `${group.name} · ${group.voice_channel_name}`,
-        subtitle: "Permanenter Gruppen-Sprachkanal (Full-Mesh P2P)",
-        roomName: `grp-${group.id.slice(0, 18)}`,
+        title: `${group.name} · ${vcName}`,
+        subtitle: `Gruppen-Sprachkanal (${targetChannel?.bitrate_kbps || 256} kbit/s · Full-Mesh P2P)`,
+        roomName,
         roomSecret: `${group.id}:${group.invite_code}`,
         groupId: group.id,
       });
     },
-    [activeCall, enterVoiceRoom]
+    [activeCall, enterVoiceRoom, voiceChannels, presenceMap, profile?.id]
   );
 
   // Media controls
@@ -1339,11 +1452,29 @@ export function App() {
     [profile]
   );
 
+  const handleTogglePin = useCallback(async (messageId: string, nextPinned: boolean) => {
+    await togglePinMessage(messageId, nextPinned);
+    await reloadOpenChatsRef.current();
+  }, []);
+
+  const handleJoinByInviteCode = useCallback(
+    async (code: string) => {
+      if (!profile) return;
+      const g = await joinGroupByInvite(code);
+      await reloadSocialData(profile.id);
+      setActiveNav(g.id);
+      setMainView("chat");
+      setCallToast(`Du bist der Gruppe „${g.name}“ beigetreten!`);
+      window.setTimeout(() => setCallToast(null), 3500);
+    },
+    [profile, reloadSocialData]
+  );
+
   const handleSendFileForKey = useCallback(
     async (chatKey: string | null, file: File) => {
       if (!profile || !chatKey) return;
       if (chatKey.startsWith("group:")) {
-        const groupId = chatKey.slice("group:".length);
+        const groupId = chatKey.split(":")[1];
         const members =
           activeNav === groupId && groupMembers.length > 0
             ? groupMembers
@@ -1395,10 +1526,20 @@ export function App() {
     return transfers.filter((t) => t.chatKey === callChatKey);
   }, [transfers, callChatKey]);
 
-  const getVoiceOccupants = (channelId: string): UserPresence[] => {
+  const getVoiceOccupants = (channelId: string, alsoMatchGroupId?: string): UserPresence[] => {
     return Array.from(presenceMap.values()).filter(
-      (p) => p.activeVoiceChannelId === channelId
+      (p) =>
+        p.activeVoiceChannelId === channelId ||
+        (alsoMatchGroupId ? p.activeVoiceChannelId === `group:${alsoMatchGroupId}` : false)
     );
+  };
+
+  const getGroupTotalVoiceOccupants = (groupId: string): number => {
+    return Array.from(presenceMap.values()).filter(
+      (p) =>
+        p.activeVoiceChannelId === `group:${groupId}` ||
+        p.activeVoiceChannelId?.startsWith(`group:${groupId}:`)
+    ).length;
   };
 
   const acceptedFriends = useMemo(
@@ -1594,7 +1735,7 @@ export function App() {
           {/* Groups */}
           <div className="flex flex-1 flex-col items-center gap-2 overflow-y-auto">
             {groups.map((g) => {
-              const occupants = getVoiceOccupants(`group:${g.id}`);
+              const voiceCount = getGroupTotalVoiceOccupants(g.id);
               const isSelected = activeNav === g.id;
               const groupUnread = unreadGroupCounts[g.id] || 0;
               return (
@@ -1608,7 +1749,7 @@ export function App() {
                       activeCall?.groupId === g.id ? "voice" : "chat"
                     );
                   }}
-                  title={`${g.name}${occupants.length > 0 ? ` (${occupants.length} im Voice)` : ""}`}
+                  title={`${g.name}${voiceCount > 0 ? ` (${voiceCount} im Voice)` : ""}`}
                   className={`relative flex h-12 w-12 items-center justify-center rounded-2xl text-sm font-bold tv-hover-lift ${
                     isSelected
                       ? "ring-2 ring-white/80 shadow-lg"
@@ -1635,9 +1776,9 @@ export function App() {
                       {groupUnread}
                     </span>
                   )}
-                  {occupants.length > 0 && (
+                  {voiceCount > 0 && (
                     <span className="absolute -right-0.5 -bottom-0.5 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-[#0a0c10] bg-emerald-400 px-0.5 text-[9px] font-bold text-black">
-                      {occupants.length}
+                      {voiceCount}
                     </span>
                   )}
                 </button>
@@ -1809,40 +1950,60 @@ export function App() {
           ) : activeGroup ? (
             <>
               {/* Group Header */}
-              <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.06] px-3.5">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-bold text-white">{activeGroup.name}</div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(activeGroup.invite_code).catch(() => {});
-                      setCopiedInvite(true);
-                      window.setTimeout(() => setCopiedInvite(false), 1800);
-                    }}
-                    className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400 hover:text-indigo-300"
-                    title="Einladungscode kopieren"
-                  >
-                    {copiedInvite ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-400" />
-                        <span className="text-emerald-400">Code kopiert</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        <span>Code: {activeGroup.invite_code}</span>
-                      </>
-                    )}
-                  </button>
+              <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Avatar
+                    name={activeGroup.name}
+                    color={activeGroup.accent_color || "#6366f1"}
+                    imageUrl={activeGroup.avatar_url}
+                    sizeClass="h-8 w-8"
+                    textClass="text-xs"
+                    roundedClass="rounded-xl"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold text-white">{activeGroup.name}</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeGroup.invite_code).catch(() => {});
+                        setCopiedInvite(true);
+                        window.setTimeout(() => setCopiedInvite(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400 hover:text-indigo-300"
+                      title="Einladungscode kopieren"
+                    >
+                      {copiedInvite ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          <span className="text-emerald-400">Code kopiert</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>{activeGroup.invite_code}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onMouseEnter={() => soundManager.playHoverTick()}
+                    onClick={() => setInviteModalOpen(true)}
+                    title="Freunde einladen"
+                    className="rounded-lg p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300 transition-colors"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                  </button>
                   {activeGroup.owner_id === profile.id && (
                     <button
                       type="button"
+                      onMouseEnter={() => soundManager.playHoverTick()}
                       onClick={() => setEditingGroup(activeGroup)}
-                      title="Gruppe personalisieren (Bild, Beschreibung, Farbe)"
-                      className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+                      title="Gruppe personalisieren (Bild, Banner, Beschreibung, Farbe)"
+                      className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
                     >
                       <Palette className="h-3.5 w-3.5" />
                     </button>
@@ -1857,7 +2018,7 @@ export function App() {
                         reloadSocialData(profile.id);
                       }}
                       title="Gruppe verlassen"
-                      className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                      className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 transition-colors"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                     </button>
@@ -1865,107 +2026,212 @@ export function App() {
                 </div>
               </div>
 
+              {/* Optional Group Banner Image */}
+              {activeGroup.banner_url && (
+                <div className="relative h-24 shrink-0 overflow-hidden border-b border-white/[0.06]">
+                  <img
+                    src={activeGroup.banner_url}
+                    alt={`${activeGroup.name} Banner`}
+                    className="h-full w-full object-cover"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#10131b] via-transparent to-transparent" />
+                </div>
+              )}
+
               <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
                 {/* Text Channels */}
                 <div>
-                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Textkanäle
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setMainView("chat")}
-                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors ${
-                      mainView === "chat"
-                        ? "bg-white/[0.09] text-white"
-                        : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Hash className="h-4 w-4 text-zinc-400" />
-                      <span>allgemein</span>
+                  <div className="flex items-center justify-between px-2 pb-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Textkanäle
                     </span>
-                    {(unreadGroupCounts[activeGroup.id] || 0) > 0 && (
-                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
-                        {unreadGroupCounts[activeGroup.id]}
-                      </span>
-                    )}
-                  </button>
-                </div>
-
-                {/* Permanent Voice Channel + Live Occupants */}
-                <div>
-                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Sprachkanäle
-                  </div>
-                  <button
-                    type="button"
-                    onMouseEnter={() => soundManager.playHoverTick()}
-                    onClick={() => handleJoinGroupVoice(activeGroup)}
-                    className={`flex w-full items-center justify-between rounded-xl border px-2.5 py-2 text-xs font-medium tv-hover-lift ${
-                      activeCall?.groupId === activeGroup.id
-                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                        : "border-transparent text-zinc-300 hover:border-emerald-500/25 hover:bg-white/[0.06] hover:text-white"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <Volume2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                      <span className="truncate">{activeGroup.voice_channel_name}</span>
-                    </span>
-                    <span className="font-mono text-[10px] text-zinc-500">256k</span>
-                  </button>
-
-                  {/* Live Occupants visible BEFORE joining */}
-                  <div className="mt-1.5 space-y-1 pl-4">
-                    {getVoiceOccupants(`group:${activeGroup.id}`).map((occ) => (
-                      <div
-                        key={occ.userId}
-                        className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-zinc-200"
+                    {activeGroup.owner_id === profile.id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelModalState({
+                            open: true,
+                            mode: "create",
+                            type: "text",
+                            channel: null,
+                          })
+                        }
+                        title="Neuen Textkanal anlegen"
+                        className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white"
                       >
-                        <Avatar
-                          name={occ.username}
-                          color={occ.avatarColor}
-                          imageUrl={occ.avatarUrl}
-                          sizeClass="h-5 w-5"
-                          textClass="text-[9px]"
-                        />
-                        <span className="truncate">{occ.username}</span>
-                      </div>
-                    ))}
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
-                </div>
 
-                {/* Group Members */}
-                <div>
-                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                    Mitglieder ({groupMembers.length})
-                  </div>
-                  <div className="space-y-1">
-                    {groupMembers.map((m) => {
-                      const status = getStatus(m.profile.id);
+                  <div className="space-y-0.5">
+                    {textChannels.map((ch) => {
+                      const isSelected =
+                        mainView === "chat" && activeTextChannel?.id === ch.id;
+                      const isFirstText = textChannels[0]?.id === ch.id;
                       return (
                         <div
-                          key={m.user_id}
-                          className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-zinc-300"
+                          key={ch.id}
+                          onMouseEnter={() => soundManager.playHoverTick()}
+                          className={`group flex items-center justify-between gap-1 rounded-xl border px-2 py-1.5 tv-hover-lift ${
+                            isSelected
+                              ? "border-indigo-500/30 bg-white/[0.09] text-white"
+                              : "border-transparent text-zinc-400 hover:border-white/10 hover:bg-white/[0.05] hover:text-zinc-100"
+                          }`}
                         >
-                          <div className="relative">
-                            <Avatar
-                              name={m.profile.username}
-                              color={m.profile.avatar_color}
-                              imageUrl={m.profile.avatar_url}
-                              sizeClass="h-6 w-6"
-                              textClass="text-[10px]"
-                            />
-                            <span
-                              className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#10131b] ${
-                                status === "in-call"
-                                  ? "bg-indigo-400"
-                                  : status === "online"
-                                    ? "bg-emerald-400"
-                                    : "bg-zinc-600"
-                              }`}
-                            />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTextChannelId(ch.id);
+                              setMainView("chat");
+                            }}
+                            className="flex flex-1 items-center gap-2 min-w-0 text-left text-xs font-medium"
+                          >
+                            {ch.icon ? (
+                              <span className="text-sm shrink-0">{ch.icon}</span>
+                            ) : (
+                              <Hash className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                            )}
+                            <span className="truncate">{ch.name}</span>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isFirstText && (unreadGroupCounts[activeGroup.id] || 0) > 0 && (
+                              <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                                {unreadGroupCounts[activeGroup.id]}
+                              </span>
+                            )}
+                            {activeGroup.owner_id === profile.id &&
+                              !ch.id.startsWith("default-") && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setChannelModalState({
+                                      open: true,
+                                      mode: "edit",
+                                      type: "text",
+                                      channel: ch,
+                                    })
+                                  }
+                                  title="Kanal bearbeiten"
+                                  className="rounded p-1 text-zinc-500 opacity-0 group-hover:opacity-100 hover:bg-white/10 hover:text-white"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                              )}
                           </div>
-                          <span className="truncate">{m.profile.username}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Multiple Voice Channels + Live Occupants */}
+                <div>
+                  <div className="flex items-center justify-between px-2 pb-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      Sprachkanäle
+                    </span>
+                    {activeGroup.owner_id === profile.id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelModalState({
+                            open: true,
+                            mode: "create",
+                            type: "voice",
+                            channel: null,
+                          })
+                        }
+                        title="Neuen Sprachkanal anlegen"
+                        className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {voiceChannels.map((vc, idx) => {
+                      const vcChannelId = vc.id.startsWith("default-")
+                        ? `group:${activeGroup.id}`
+                        : `group:${activeGroup.id}:${vc.id}`;
+                      const isInThisVc = activeCall?.channelId === vcChannelId;
+                      const occupants = getVoiceOccupants(
+                        vcChannelId,
+                        idx === 0 ? activeGroup.id : undefined
+                      );
+
+                      return (
+                        <div key={vc.id}>
+                          <div
+                            onMouseEnter={() => soundManager.playHoverTick()}
+                            className={`group flex items-center justify-between gap-1 rounded-xl border px-2 py-1.5 tv-hover-lift ${
+                              isInThisVc
+                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                : "border-transparent text-zinc-300 hover:border-emerald-500/25 hover:bg-white/[0.06] hover:text-white"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleJoinGroupVoice(activeGroup, vc)}
+                              className="flex flex-1 items-center gap-2 min-w-0 text-left text-xs font-medium"
+                            >
+                              {vc.icon ? (
+                                <span className="text-sm shrink-0">{vc.icon}</span>
+                              ) : (
+                                <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                              )}
+                              <span className="truncate">{vc.name}</span>
+                            </button>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="font-mono text-[10px] text-zinc-500">
+                                {vc.user_limit > 0
+                                  ? `${occupants.length}/${vc.user_limit}`
+                                  : `${vc.bitrate_kbps || 256}k`}
+                              </span>
+                              {activeGroup.owner_id === profile.id &&
+                                !vc.id.startsWith("default-") && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setChannelModalState({
+                                        open: true,
+                                        mode: "edit",
+                                        type: "voice",
+                                        channel: vc,
+                                      })
+                                    }
+                                    title="Sprachkanal bearbeiten"
+                                    className="rounded p-1 text-zinc-500 opacity-0 group-hover:opacity-100 hover:bg-white/10 hover:text-white"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                )}
+                            </div>
+                          </div>
+
+                          {/* Live Occupants under this Voice Channel */}
+                          {occupants.length > 0 && (
+                            <div className="mt-1 space-y-0.5 pl-4">
+                              {occupants.map((occ) => (
+                                <div
+                                  key={occ.userId}
+                                  className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-zinc-200"
+                                >
+                                  <Avatar
+                                    name={occ.username}
+                                    color={occ.avatarColor}
+                                    imageUrl={occ.avatarUrl}
+                                    sizeClass="h-5 w-5"
+                                    textClass="text-[9px]"
+                                  />
+                                  <span className="truncate">{occ.username}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -2284,24 +2550,44 @@ export function App() {
               onLeaveCall={handleLeaveCall}
             />
           ) : activeNav !== "dm" && activeGroup ? (
-            <ChatPanel
-              mode="group"
-              title="allgemein"
-              subtitle={`${activeGroup.name} · Invite-Code: ${activeGroup.invite_code}`}
-              groupDescription={activeGroup.description}
-              groupAccentColor={activeGroup.accent_color}
-              messages={mainChatMessages}
-              transfers={activeChatTransfers}
-              loading={Boolean(mainChatKey && loadingChatKey === mainChatKey)}
-              myUserId={profile.id}
-              onSendMessage={(text, replyToId) =>
-                sendMessageForKey(mainChatKey, text, replyToId)
-              }
-              onToggleReaction={handleToggleReaction}
-              onSendFile={(file) => handleSendFileForKey(mainChatKey, file)}
-              onJoinGroupVoice={() => handleJoinGroupVoice(activeGroup)}
-              isInThisVoice={activeCall?.groupId === activeGroup.id}
-            />
+            <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+              <ChatPanel
+                mode="group"
+                title={activeTextChannel?.name || "allgemein"}
+                channelIcon={activeTextChannel?.icon}
+                subtitle={`${activeGroup.name} · Invite-Code: ${activeGroup.invite_code}`}
+                groupDescription={activeGroup.description}
+                groupAccentColor={activeGroup.accent_color}
+                messages={mainChatMessages}
+                transfers={activeChatTransfers}
+                loading={Boolean(mainChatKey && loadingChatKey === mainChatKey)}
+                myUserId={profile.id}
+                onSendMessage={(text, replyToId) =>
+                  sendMessageForKey(mainChatKey, text, replyToId)
+                }
+                onToggleReaction={handleToggleReaction}
+                onTogglePin={handleTogglePin}
+                onJoinInviteCode={handleJoinByInviteCode}
+                onOpenInviteFriends={() => setInviteModalOpen(true)}
+                onSendFile={(file) => handleSendFileForKey(mainChatKey, file)}
+                onJoinGroupVoice={() => handleJoinGroupVoice(activeGroup, voiceChannels[0])}
+                isInThisVoice={activeCall?.groupId === activeGroup.id}
+              />
+              <GroupMembersSidebar
+                members={groupMembers}
+                presenceMap={presenceMap}
+                isOwner={activeGroup.owner_id === profile.id}
+                myUserId={profile.id}
+                onUpdateRole={async (userId, roleTitle, roleColor) => {
+                  await updateGroupMemberRole(activeGroup.id, userId, roleTitle, roleColor);
+                  await reloadActiveGroupDetails(activeGroup);
+                }}
+                onRemoveMember={async (userId) => {
+                  await removeGroupMember(activeGroup.id, userId);
+                  await reloadActiveGroupDetails(activeGroup);
+                }}
+              />
+            </div>
           ) : mainView === "chat" && selectedDmFriend ? (
             <ChatPanel
               mode="dm"
@@ -2328,6 +2614,8 @@ export function App() {
                 sendMessageForKey(mainChatKey, text, replyToId)
               }
               onToggleReaction={handleToggleReaction}
+              onTogglePin={handleTogglePin}
+              onJoinInviteCode={handleJoinByInviteCode}
               onSendFile={(file) => handleSendFileForKey(mainChatKey, file)}
               onCallFriend={handleCallFriend}
             />
@@ -2410,6 +2698,71 @@ export function App() {
         onClose={() => setEditingGroup(null)}
         onUpdated={(updated) => {
           setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+        }}
+      />
+
+      {/* Create / Edit Group Channel Modal */}
+      <ChannelModal
+        open={channelModalState.open}
+        mode={channelModalState.mode}
+        channelType={channelModalState.type}
+        initialChannel={channelModalState.channel}
+        canDelete={
+          channelModalState.type === "text"
+            ? textChannels.length > 1
+            : voiceChannels.length > 1
+        }
+        onClose={() => setChannelModalState((s) => ({ ...s, open: false }))}
+        onSave={async (payload) => {
+          if (!activeGroup) return;
+          if (channelModalState.mode === "edit" && channelModalState.channel) {
+            await updateGroupChannel(channelModalState.channel.id, {
+              name: payload.name,
+              icon: payload.icon,
+              bitrate_kbps: payload.bitrate_kbps,
+              user_limit: payload.user_limit,
+            });
+          } else {
+            const created = await createGroupChannel(activeGroup.id, {
+              ...payload,
+              position:
+                payload.type === "text" ? textChannels.length : voiceChannels.length,
+            });
+            if (created.type === "text") {
+              setActiveTextChannelId(created.id);
+              setMainView("chat");
+            }
+          }
+          await reloadActiveGroupDetails(activeGroup);
+        }}
+        onDelete={async (channelId) => {
+          if (!activeGroup) return;
+          await deleteGroupChannel(channelId);
+          await reloadActiveGroupDetails(activeGroup);
+        }}
+      />
+
+      {/* Invite Friends Modal (Direct DM Invite Card + 6-char Code + Regenerate) */}
+      <InviteFriendsModal
+        open={inviteModalOpen}
+        group={activeGroup}
+        isOwner={Boolean(activeGroup && activeGroup.owner_id === profile.id)}
+        friends={friends}
+        members={groupMembers}
+        onClose={() => setInviteModalOpen(false)}
+        onInviteFriend={async (friend) => {
+          if (!activeGroup) return;
+          const inviteText = buildGroupInviteMessage(activeGroup.invite_code, activeGroup.name);
+          await sendDmMessage(profile.id, friend.id, inviteText);
+          setCallToast(`Einladung an ${friend.username} gesendet!`);
+          window.setTimeout(() => setCallToast(null), 3000);
+        }}
+        onRegenerateCode={async () => {
+          if (!activeGroup) return;
+          const newCode = await regenerateGroupInviteCode(activeGroup.id);
+          setGroups((prev) =>
+            prev.map((g) => (g.id === activeGroup.id ? { ...g, invite_code: newCode } : g))
+          );
         }}
       />
 

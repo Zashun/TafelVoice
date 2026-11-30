@@ -21,15 +21,32 @@ export interface Group {
   invite_code: string;
   voice_channel_name: string;
   avatar_url?: string | null;
+  banner_url?: string | null;
   description?: string | null;
   accent_color?: string | null;
   created_at: string;
+}
+
+export type GroupChannelType = "voice" | "text";
+
+export interface GroupChannel {
+  id: string;
+  group_id: string;
+  name: string;
+  type: GroupChannelType;
+  icon?: string | null;
+  bitrate_kbps: number;
+  user_limit: number;
+  position: number;
+  created_at?: string;
 }
 
 export interface GroupMember {
   group_id: string;
   user_id: string;
   role: "owner" | "member";
+  role_title?: string | null;
+  role_color?: string | null;
   profile: Profile;
 }
 
@@ -46,8 +63,10 @@ export interface ChatMessage {
   sender_id: string;
   recipient_id: string | null;
   group_id: string | null;
+  channel_id?: string | null;
   content: string;
   reply_to_id?: string | null;
+  is_pinned?: boolean;
   created_at: string;
   sender?: Profile;
   reactions?: MessageReaction[];
