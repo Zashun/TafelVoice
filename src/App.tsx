@@ -19,6 +19,7 @@ import {
   Radio,
   Sliders,
   Users,
+  Video,
   Volume2,
 } from "lucide-react";
 import { AuthView } from "./components/AuthView";
@@ -62,6 +63,7 @@ import {
   FriendItem,
   Group,
   GroupMember,
+  GroupUpgradePayload,
   PresenceStatus,
   Profile,
   UserPresence,
@@ -76,6 +78,7 @@ interface SavedPrefs {
   outputId: string;
   camId: string;
   audioProcessing: AudioProcessingSettings;
+  voiceGateThresholdDb: number;
   webcamQuality: VideoQualityPreset;
   screenQuality: VideoQualityPreset;
 }
@@ -90,6 +93,7 @@ function loadPrefs(): SavedPrefs {
       noiseSuppression: false,
       autoGainControl: false,
     },
+    voiceGateThresholdDb: -60,
     webcamQuality: "1080p30",
     screenQuality: "1080p60",
   };
@@ -154,6 +158,9 @@ export function App() {
   // Chat messages
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [callChatMessages, setCallChatMessages] = useState<ChatMessage[]>([]);
+  const [loadingCallChat, setLoadingCallChat] = useState(false);
+  const [addingFriendToCall, setAddingFriendToCall] = useState(false);
 
   // WebRTC & Call Signaling state
   const [snapshot, setSnapshot] = useState<RoomSnapshot>(() => manager.getSnapshot());
@@ -166,6 +173,7 @@ export function App() {
   const [outgoingCall, setOutgoingCall] = useState<{
     target: Profile;
     payload: CallSignalPayload;
+    withVideo?: boolean;
   } | null>(null);
 
   const presenceChannelRef = useRef<RealtimeChannel | null>(null);
@@ -173,9 +181,13 @@ export function App() {
   outgoingCallRef.current = outgoingCall;
   const incomingCallRef = useRef(incomingCall);
   incomingCallRef.current = incomingCall;
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.1.0");
+  const [appVersion, setAppVersion] = useState("1.2.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -236,6 +248,12 @@ export function App() {
       navigator.mediaDevices?.removeEventListener?.("devicechange", refreshDevices);
     };
   }, [refreshDevices]);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      refreshDevices();
+    }
+  }, [settingsOpen, refreshDevices]);
 
   // Updater check
   const checkForUpdates = useCallback(
@@ -416,11 +434,77 @@ export function App() {
     reloadMessages();
   }, [reloadMessages]);
 
+  // Load & sync In-Call Chat Drawer messages for active DM or Group call
+  const reloadCallChatMessages = useCallback(async () => {
+    if (!profile || !activeCall) {
+      setCallChatMessages([]);
+      return;
+    }
+    setLoadingCallChat(true);
+    try {
+      if (activeCall.kind === "group" && activeCall.groupId) {
+        const list = await fetchGroupMessages(activeCall.groupId);
+        setCallChatMessages(list);
+      } else if (activeCall.kind === "dm" && activeCall.friendProfile) {
+        const list = await fetchDmMessages(profile.id, activeCall.friendProfile.id);
+        setCallChatMessages(list);
+      } else {
+        setCallChatMessages([]);
+      }
+    } finally {
+      setLoadingCallChat(false);
+    }
+  }, [profile, activeCall]);
+
+  useEffect(() => {
+    reloadCallChatMessages();
+  }, [reloadCallChatMessages]);
+
+  useEffect(() => {
+    if (!profile || !activeCall) return;
+    const ch = supabase
+      .channel(`tafelvoice:callchat:${activeCall.channelId}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        () => {
+          reloadCallChatMessages();
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+    };
+  }, [profile, activeCall, reloadCallChatMessages]);
+
+  const handleSendCallChatMessage = useCallback(
+    async (text: string) => {
+      if (!profile || !activeCall) return;
+      if (activeCall.kind === "group" && activeCall.groupId) {
+        const msg = await sendGroupMessage(profile.id, activeCall.groupId, text);
+        setCallChatMessages((prev) =>
+          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+        );
+      } else if (activeCall.kind === "dm" && activeCall.friendProfile) {
+        const msg = await sendDmMessage(profile.id, activeCall.friendProfile.id, text);
+        setCallChatMessages((prev) =>
+          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+        );
+      }
+    },
+    [profile, activeCall]
+  );
+
   // Helper to send a one-shot call broadcast signal to another user's personal call channel
   const sendCallBroadcast = useCallback(
     async (
       targetUserId: string,
-      event: "call-invite" | "call-accepted" | "call-declined" | "call-cancelled",
+      event:
+        | "call-invite"
+        | "call-accepted"
+        | "call-declined"
+        | "call-cancelled"
+        | "group-call-upgrade",
       payload: Record<string, unknown>
     ) => {
       const ch = supabase.channel(`tafelvoice:calls:${targetUserId}`);
@@ -447,23 +531,38 @@ export function App() {
 
   // Join a WebRTC voice/video room (DM call or permanent Group Voice Channel)
   const enterVoiceRoom = useCallback(
-    async (meta: ActiveCallMeta) => {
+    async (
+      meta: ActiveCallMeta,
+      options?: { startWithWebcam?: boolean; startMuted?: boolean }
+    ) => {
       if (!profile) return;
+      const currentPrefs = prefsRef.current;
       setMediaNotice(null);
       setFocusedTileId(null);
       setActiveCall(meta);
       setMainView("voice");
       playCallChime("join");
       await manager.joinRoom(meta.roomName, formatHandle(profile), meta.roomSecret, {
-        micId: prefs.micId,
-        camId: prefs.camId,
-        audioProcessing: prefs.audioProcessing,
-        webcamQuality: prefs.webcamQuality,
-        screenQuality: prefs.screenQuality,
-        startMuted: false,
+        micId: currentPrefs.micId,
+        camId: currentPrefs.camId,
+        audioProcessing: currentPrefs.audioProcessing,
+        voiceGateThresholdDb: currentPrefs.voiceGateThresholdDb,
+        webcamQuality: currentPrefs.webcamQuality,
+        screenQuality: currentPrefs.screenQuality,
+        startMuted: Boolean(options?.startMuted),
       });
+      if (options?.startWithWebcam) {
+        try {
+          await manager.startWebcam(currentPrefs.camId, currentPrefs.webcamQuality);
+          refreshDevices();
+        } catch (err) {
+          setMediaNotice(
+            err instanceof Error ? `Webcam nicht verfügbar: ${err.message}` : "Webcam-Fehler"
+          );
+        }
+      }
     },
-    [profile, manager, prefs]
+    [profile, manager, refreshDevices]
   );
 
   const handleLeaveCall = useCallback(() => {
@@ -530,16 +629,51 @@ export function App() {
         if (currentOut && currentOut.payload.callId === callId) {
           stopRing();
           setOutgoingCall(null);
-          enterVoiceRoom({
-            kind: "dm",
-            channelId: `dm:${currentOut.target.id}`,
-            title: `Anruf mit ${formatHandle(currentOut.target)}`,
-            subtitle: "1-zu-1 Direktverbindung (LAN Direkt / P2P)",
-            roomName: currentOut.payload.roomName,
-            roomSecret: currentOut.payload.roomSecret,
-            friendProfile: currentOut.target,
-          });
+          enterVoiceRoom(
+            {
+              kind: "dm",
+              channelId: `dm:${currentOut.target.id}`,
+              title: `Anruf mit ${formatHandle(currentOut.target)}`,
+              subtitle: "1-zu-1 Direktverbindung (P2P / LAN)",
+              roomName: currentOut.payload.roomName,
+              roomSecret: currentOut.payload.roomSecret,
+              friendProfile: currentOut.target,
+            },
+            { startWithWebcam: Boolean(currentOut.withVideo) }
+          );
         }
+      })
+      .on("broadcast", { event: "group-call-upgrade" }, async ({ payload }) => {
+        const upg = payload as GroupUpgradePayload;
+        if (!upg || !upg.groupId || !upg.inviteCode) return;
+        try {
+          await joinGroupByInvite(upg.inviteCode);
+          await reloadSocialData(profile.id);
+        } catch {
+          // Might already be a member; continue joining the upgraded voice room
+        }
+        const selfNow = snapshotRef.current.participants.find((p) => p.isSelf);
+        const keepWebcam = Boolean(selfNow?.webcamStream);
+        const keepMuted = Boolean(selfNow?.isMuted);
+
+        setActiveNav(upg.groupId);
+        setCallToast(
+          `${upg.fromUsername} hat den Call zur Gruppe „${upg.groupName}“ erweitert.`
+        );
+        window.setTimeout(() => setCallToast(null), 5000);
+
+        await enterVoiceRoom(
+          {
+            kind: "group",
+            channelId: `group:${upg.groupId}`,
+            title: `${upg.groupName} · ${upg.voiceChannelName}`,
+            subtitle: "Permanenter Gruppen-Sprachkanal (Full-Mesh P2P)",
+            roomName: upg.roomName,
+            roomSecret: upg.roomSecret,
+            groupId: upg.groupId,
+          },
+          { startWithWebcam: keepWebcam, startMuted: keepMuted }
+        );
       })
       .on("broadcast", { event: "call-declined" }, ({ payload }) => {
         const { callId } = payload as { callId?: string };
@@ -629,9 +763,9 @@ export function App() {
       .catch(() => {});
   }, [profile, activeCall]);
 
-  // Initiate 1-on-1 Ringing Call to an online friend
+  // Initiate 1-on-1 Ringing Call (Audio or Video) to an online friend
   const handleCallFriend = useCallback(
-    async (friend: Profile) => {
+    async (friend: Profile, withVideo = false) => {
       if (!profile) return;
       const callId = randomSecret(12);
       const pair = [profile.id, friend.id].sort().join("-");
@@ -644,29 +778,161 @@ export function App() {
         fromTag: profile.tag,
         fromAvatarColor: profile.avatar_color,
         toUserId: friend.id,
+        withVideo,
       };
-      setOutgoingCall({ target: friend, payload });
+      setOutgoingCall({ target: friend, payload, withVideo });
       startOutgoingRing();
       await sendCallBroadcast(friend.id, "call-invite", payload as unknown as Record<string, unknown>);
     },
     [profile, sendCallBroadcast]
   );
 
-  const handleAcceptIncomingCall = useCallback(async () => {
-    const invite = incomingCall;
-    if (!invite) return;
-    stopRing();
-    setIncomingCall(null);
-    await sendCallBroadcast(invite.fromUserId, "call-accepted", { callId: invite.callId });
-    await enterVoiceRoom({
-      kind: "dm",
-      channelId: `dm:${invite.fromUserId}`,
-      title: `Anruf mit ${invite.fromUsername}#${invite.fromTag}`,
-      subtitle: "1-zu-1 Direktverbindung (LAN Direkt / P2P)",
-      roomName: invite.roomName,
-      roomSecret: invite.roomSecret,
-    });
-  }, [incomingCall, sendCallBroadcast, enterVoiceRoom]);
+  const handleAcceptIncomingCall = useCallback(
+    async (withVideo: boolean) => {
+      const invite = incomingCall;
+      if (!invite || !profile) return;
+      stopRing();
+      setIncomingCall(null);
+      await sendCallBroadcast(invite.fromUserId, "call-accepted", { callId: invite.callId });
+
+      if (invite.groupId && invite.groupInviteCode) {
+        try {
+          await joinGroupByInvite(invite.groupInviteCode);
+          await reloadSocialData(profile.id);
+        } catch {
+          // ignore if already a member
+        }
+        setActiveNav(invite.groupId);
+        await enterVoiceRoom(
+          {
+            kind: "group",
+            channelId: `group:${invite.groupId}`,
+            title: `${invite.groupName || "Gruppe"} · ${invite.groupVoiceChannelName || "Gruppen-Call"}`,
+            subtitle: "Permanenter Gruppen-Sprachkanal (Full-Mesh P2P)",
+            roomName: invite.roomName,
+            roomSecret: invite.roomSecret,
+            groupId: invite.groupId,
+          },
+          { startWithWebcam: withVideo }
+        );
+        return;
+      }
+
+      const callerProfile: Profile = {
+        id: invite.fromUserId,
+        username: invite.fromUsername,
+        tag: invite.fromTag,
+        avatar_color: invite.fromAvatarColor,
+      };
+      await enterVoiceRoom(
+        {
+          kind: "dm",
+          channelId: `dm:${invite.fromUserId}`,
+          title: `Anruf mit ${invite.fromUsername}#${invite.fromTag}`,
+          subtitle: "1-zu-1 Direktverbindung (P2P / LAN)",
+          roomName: invite.roomName,
+          roomSecret: invite.roomSecret,
+          friendProfile: callerProfile,
+        },
+        { startWithWebcam: withVideo }
+      );
+    },
+    [incomingCall, profile, sendCallBroadcast, reloadSocialData, enterVoiceRoom]
+  );
+
+  // Add another online friend into an active 1-on-1 call -> Auto-create Group & seamlessly expand
+  const handleAddFriendToCall = useCallback(
+    async (invitedFriend: Profile) => {
+      if (!profile || !activeCall || activeCall.kind !== "dm" || addingFriendToCall) return;
+      setAddingFriendToCall(true);
+      try {
+        const partner = activeCall.friendProfile;
+        const rawGroupName = partner
+          ? `${profile.username}, ${partner.username} & ${invitedFriend.username}`
+          : `${profile.username} & ${invitedFriend.username}`;
+        const groupName = rawGroupName.slice(0, 38).trim();
+        const voiceChannelName = "Gruppen-Call";
+
+        const newGroup = await createGroup(profile.id, groupName, voiceChannelName);
+        const roomName = `grp-${newGroup.id.slice(0, 18)}`;
+        const roomSecret = `${newGroup.id}:${newGroup.invite_code}`;
+
+        const selfNow = snapshotRef.current.participants.find((p) => p.isSelf);
+        const keepWebcam = Boolean(selfNow?.webcamStream);
+        const keepMuted = Boolean(selfNow?.isMuted);
+
+        // 1. Upgrade the current 1-on-1 partner into the new group voice room
+        if (partner) {
+          const upgradePayload: GroupUpgradePayload = {
+            groupId: newGroup.id,
+            inviteCode: newGroup.invite_code,
+            groupName: newGroup.name,
+            voiceChannelName: newGroup.voice_channel_name,
+            roomName,
+            roomSecret,
+            fromUsername: profile.username,
+          };
+          await sendCallBroadcast(
+            partner.id,
+            "group-call-upgrade",
+            upgradePayload as unknown as Record<string, unknown>
+          );
+        }
+
+        // 2. Ring the newly invited friend with group join credentials
+        const invitePayload: CallSignalPayload = {
+          callId: randomSecret(12),
+          roomName,
+          roomSecret,
+          fromUserId: profile.id,
+          fromUsername: profile.username,
+          fromTag: profile.tag,
+          fromAvatarColor: profile.avatar_color,
+          toUserId: invitedFriend.id,
+          withVideo: keepWebcam,
+          groupId: newGroup.id,
+          groupInviteCode: newGroup.invite_code,
+          groupName: newGroup.name,
+          groupVoiceChannelName: newGroup.voice_channel_name,
+        };
+        await sendCallBroadcast(
+          invitedFriend.id,
+          "call-invite",
+          invitePayload as unknown as Record<string, unknown>
+        );
+
+        // 3. Reload groups & seamlessly transition our own call to the new group channel
+        await reloadSocialData(profile.id);
+        setActiveNav(newGroup.id);
+        setCallToast(
+          `${invitedFriend.username} wird angerufen · Gruppe „${newGroup.name}“ erstellt.`
+        );
+        window.setTimeout(() => setCallToast(null), 5000);
+
+        await enterVoiceRoom(
+          {
+            kind: "group",
+            channelId: `group:${newGroup.id}`,
+            title: `${newGroup.name} · ${newGroup.voice_channel_name}`,
+            subtitle: "Permanenter Gruppen-Sprachkanal (Full-Mesh P2P)",
+            roomName,
+            roomSecret,
+            groupId: newGroup.id,
+          },
+          { startWithWebcam: keepWebcam, startMuted: keepMuted }
+        );
+      } catch (err) {
+        setMediaNotice(
+          err instanceof Error
+            ? `Freund konnte nicht hinzugefügt werden: ${err.message}`
+            : "Fehler beim Erstellen der Gruppe"
+        );
+      } finally {
+        setAddingFriendToCall(false);
+      }
+    },
+    [profile, activeCall, addingFriendToCall, sendCallBroadcast, reloadSocialData, enterVoiceRoom]
+  );
 
   const handleDeclineIncomingCall = useCallback(async () => {
     const invite = incomingCall;
@@ -717,18 +983,23 @@ export function App() {
 
   const handleSelectMic = (id: string) => {
     setPrefs((prev) => ({ ...prev, micId: id }));
-    manager.updateMicrophone(id, prefs.audioProcessing);
+    manager.updateMicrophone(id, prefsRef.current.audioProcessing);
   };
 
   const handleChangeAudioProcessing = (next: AudioProcessingSettings) => {
     setPrefs((prev) => ({ ...prev, audioProcessing: next }));
-    manager.updateMicrophone(prefs.micId, next);
+    manager.updateMicrophone(prefsRef.current.micId, next);
+  };
+
+  const handleChangeVoiceGateThreshold = (voiceGateThresholdDb: number) => {
+    setPrefs((prev) => ({ ...prev, voiceGateThresholdDb }));
+    manager.setVoiceGateThreshold(voiceGateThresholdDb);
   };
 
   const handleSelectCam = (id: string) => {
     setPrefs((prev) => ({ ...prev, camId: id }));
     if (selfParticipant?.webcamStream) {
-      manager.startWebcam(id, prefs.webcamQuality).catch(() => {});
+      manager.updateWebcamSettings(id, prefsRef.current.webcamQuality).catch(() => {});
     }
   };
 
@@ -793,6 +1064,14 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [friends, presenceMap]
   );
+
+  const onlineInvitableFriends = useMemo(() => {
+    const partnerId = activeCall?.kind === "dm" ? activeCall.friendProfile?.id : null;
+    return acceptedFriends
+      .filter((f) => getStatus(f.profile.id) !== "offline" && f.profile.id !== partnerId)
+      .map((f) => f.profile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [acceptedFriends, presenceMap, activeCall]);
 
   const incomingRequestCount = useMemo(
     () => friends.filter((f) => f.status === "pending" && f.direction === "incoming").length,
@@ -1091,14 +1370,24 @@ export function App() {
                       </button>
 
                       {status !== "offline" && (
-                        <button
-                          type="button"
-                          onClick={() => handleCallFriend(item.profile)}
-                          title={`${formatHandle(item.profile)} anrufen`}
-                          className="rounded-lg p-1.5 text-emerald-400 opacity-75 hover:bg-emerald-500/20 hover:opacity-100 transition-colors"
-                        >
-                          <Phone className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleCallFriend(item.profile, false)}
+                            title={`${formatHandle(item.profile)} anrufen (Audio)`}
+                            className="rounded-lg p-1.5 text-emerald-400 opacity-75 hover:bg-emerald-500/20 hover:opacity-100 transition-colors"
+                          >
+                            <Phone className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCallFriend(item.profile, true)}
+                            title={`${formatHandle(item.profile)} per Video anrufen`}
+                            className="rounded-lg p-1.5 text-indigo-400 opacity-75 hover:bg-indigo-500/20 hover:opacity-100 transition-colors"
+                          >
+                            <Video className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
@@ -1279,8 +1568,8 @@ export function App() {
             </div>
           )}
 
-          {/* Discord-Style Bottom-Left User Profile Bar */}
-          <div className="flex h-15 shrink-0 items-center justify-between gap-1.5 border-t border-white/[0.07] bg-[#0b0d13] px-2.5">
+          {/* Enlarged Discord-Style Bottom-Left User Profile Dock */}
+          <div className="shrink-0 border-t border-white/[0.08] bg-[#0b0d13] px-3 py-3 space-y-2.5">
             <button
               type="button"
               onClick={() => {
@@ -1289,28 +1578,28 @@ export function App() {
                 window.setTimeout(() => setCopiedHandle(false), 1800);
               }}
               title="Klicken zum Kopieren deines Name#Tag"
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg p-1 text-left hover:bg-white/[0.05] transition-colors"
+              className="flex w-full items-center gap-3 rounded-xl bg-white/[0.03] px-2.5 py-2 text-left hover:bg-white/[0.07] transition-colors"
             >
               <div className="relative shrink-0">
                 <div
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-base font-bold text-white shadow-md"
                   style={{ backgroundColor: profile.avatar_color }}
                 >
                   {getInitials(profile.username)}
                 </div>
                 <span
-                  className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#0b0d13] ${
+                  className={`absolute -right-0.5 -bottom-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#0b0d13] ${
                     activeCall ? "bg-indigo-400" : "bg-emerald-400"
                   }`}
                 />
               </div>
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-white">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[15px] font-bold leading-tight text-white">
                   {profile.username}
                 </div>
-                <div className="flex items-center gap-1 font-mono text-[10px] text-zinc-400">
+                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs font-semibold text-indigo-300">
                   {copiedHandle ? (
-                    <span className="text-emerald-400">Kopiert!</span>
+                    <span className="text-emerald-400">Name#Tag kopiert!</span>
                   ) : (
                     <span>#{profile.tag}</span>
                   )}
@@ -1318,15 +1607,15 @@ export function App() {
               </div>
             </button>
 
-            <div className="flex items-center gap-0.5 shrink-0">
+            <div className="grid grid-cols-4 gap-1">
               <button
                 type="button"
                 onClick={() => manager.toggleMute()}
                 title={selfParticipant?.isMuted ? "Mikrofon einschalten" : "Mikrofon stummschalten"}
-                className={`rounded-lg p-1.5 transition-colors ${
+                className={`flex items-center justify-center rounded-lg py-1.5 transition-colors ${
                   selfParticipant?.isMuted
                     ? "text-rose-400 bg-rose-500/15"
-                    : "text-zinc-400 hover:bg-white/10 hover:text-white"
+                    : "bg-white/[0.04] text-zinc-300 hover:bg-white/10 hover:text-white"
                 }`}
               >
                 {selfParticipant?.isMuted ? (
@@ -1340,10 +1629,10 @@ export function App() {
                 type="button"
                 onClick={() => manager.toggleDeafen()}
                 title={selfParticipant?.isDeafened ? "Ton einschalten" : "Taub schalten"}
-                className={`rounded-lg p-1.5 transition-colors ${
+                className={`flex items-center justify-center rounded-lg py-1.5 transition-colors ${
                   selfParticipant?.isDeafened
                     ? "text-amber-400 bg-amber-500/15"
-                    : "text-zinc-400 hover:bg-white/10 hover:text-white"
+                    : "bg-white/[0.04] text-zinc-300 hover:bg-white/10 hover:text-white"
                 }`}
               >
                 {selfParticipant?.isDeafened ? (
@@ -1357,7 +1646,7 @@ export function App() {
                 type="button"
                 onClick={() => setSettingsOpen(true)}
                 title="Einstellungen & Updates"
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+                className="flex items-center justify-center rounded-lg bg-white/[0.04] py-1.5 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
               >
                 <Sliders className="h-4 w-4" />
               </button>
@@ -1369,9 +1658,9 @@ export function App() {
                   supabase.auth.signOut();
                 }}
                 title="Abmelden"
-                className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 transition-colors"
+                className="flex items-center justify-center rounded-lg bg-white/[0.04] py-1.5 text-zinc-400 hover:bg-rose-500/15 hover:text-rose-400 transition-colors"
               >
-                <LogOut className="h-3.5 w-3.5" />
+                <LogOut className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -1388,6 +1677,13 @@ export function App() {
               dspDisabled={dspDisabled}
               webcamQuality={prefs.webcamQuality}
               screenQuality={prefs.screenQuality}
+              onlineInvitableFriends={onlineInvitableFriends}
+              addingFriendToCall={addingFriendToCall}
+              chatMessages={callChatMessages}
+              chatLoading={loadingCallChat}
+              myUserId={profile.id}
+              onSendChatMessage={handleSendCallChatMessage}
+              onAddFriendToCall={handleAddFriendToCall}
               onDismissNotice={() => setMediaNotice(null)}
               onToggleFocus={(id) =>
                 setFocusedTileId((prev) => (prev === id ? null : id))
@@ -1402,7 +1698,6 @@ export function App() {
                 setPrefs((p) => ({ ...p, screenQuality }))
               }
               onOpenSettings={() => setSettingsOpen(true)}
-              onShowChat={() => setMainView("chat")}
               onLeaveCall={handleLeaveCall}
             />
           ) : activeNav !== "dm" && activeGroup ? (
@@ -1477,7 +1772,11 @@ export function App() {
         incomingCall={incomingCall}
         outgoingCall={
           outgoingCall
-            ? { target: outgoingCall.target, callId: outgoingCall.payload.callId }
+            ? {
+                target: outgoingCall.target,
+                callId: outgoingCall.payload.callId,
+                withVideo: outgoingCall.withVideo,
+              }
             : null
         }
         onAccept={handleAcceptIncomingCall}
@@ -1503,7 +1802,7 @@ export function App() {
         }}
       />
 
-      {/* Settings Modal (Audio/Video Devices, Studio Opus DSP, Updates) */}
+      {/* Settings Modal (Audio/Video Devices, Mic-Test, VoiceGate, Studio Opus DSP, Updates) */}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -1514,8 +1813,10 @@ export function App() {
         selectedOutputId={prefs.outputId}
         selectedCamId={prefs.camId}
         audioProcessing={prefs.audioProcessing}
+        voiceGateThresholdDb={prefs.voiceGateThresholdDb}
         webcamQuality={prefs.webcamQuality}
         screenQuality={prefs.screenQuality}
+        activeWebcamStream={selfParticipant?.webcamStream || null}
         appVersion={appVersion}
         checkingUpdate={checkingUpdate}
         updateCheckNote={updateCheckNote}
@@ -1523,10 +1824,11 @@ export function App() {
         onSelectOutput={(outputId) => setPrefs((p) => ({ ...p, outputId }))}
         onSelectCam={handleSelectCam}
         onChangeAudioProcessing={handleChangeAudioProcessing}
+        onChangeVoiceGateThreshold={handleChangeVoiceGateThreshold}
         onChangeWebcamQuality={(webcamQuality) => {
           setPrefs((p) => ({ ...p, webcamQuality }));
           if (selfParticipant?.webcamStream) {
-            manager.startWebcam(prefs.camId, webcamQuality).catch(() => {});
+            manager.updateWebcamSettings(prefsRef.current.camId, webcamQuality).catch(() => {});
           }
         }}
         onChangeScreenQuality={(screenQuality) =>

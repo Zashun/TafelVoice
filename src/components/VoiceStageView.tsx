@@ -1,26 +1,45 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   HeadphoneOff,
   Headphones,
+  Loader2,
+  Maximize,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize,
   Monitor,
   MonitorOff,
   PhoneOff,
+  RectangleHorizontal,
+  RectangleVertical,
+  Send,
   Sliders,
+  Sparkles,
+  UserPlus,
   Users,
   Video,
   VideoOff,
   Volume2,
   Wifi,
+  X,
 } from "lucide-react";
 import { RoomSnapshot } from "../lib/roomManager";
 import { VIDEO_QUALITY_PRESETS, VideoQualityPreset } from "../types/rtc";
-import { ActiveCallMeta } from "../types/social";
+import {
+  ActiveCallMeta,
+  ChatMessage,
+  Profile,
+  getInitials,
+} from "../types/social";
 import { ParticipantRow } from "./ParticipantRow";
 import { StageTile, VideoTile } from "./VideoTile";
+
+type CamLayoutMode = "auto" | "portrait" | "landscape";
+type RightDrawerMode = "participants" | "chat" | "collapsed";
 
 interface VoiceStageViewProps {
   callMeta: ActiveCallMeta;
@@ -30,6 +49,13 @@ interface VoiceStageViewProps {
   dspDisabled: boolean;
   webcamQuality: VideoQualityPreset;
   screenQuality: VideoQualityPreset;
+  onlineInvitableFriends: Profile[];
+  addingFriendToCall: boolean;
+  chatMessages: ChatMessage[];
+  chatLoading: boolean;
+  myUserId: string;
+  onSendChatMessage: (content: string) => Promise<void>;
+  onAddFriendToCall: (friend: Profile) => Promise<void>;
   onDismissNotice: () => void;
   onToggleFocus: (tileId: string) => void;
   onVolumeChange: (peerId: string, volume: number) => void;
@@ -40,8 +66,15 @@ interface VoiceStageViewProps {
   onToggleScreen: () => void;
   onChangeScreenQuality: (preset: VideoQualityPreset) => void;
   onOpenSettings: () => void;
-  onShowChat: () => void;
   onLeaveCall: () => void;
+}
+
+function formatTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
 }
 
 export function VoiceStageView({
@@ -52,6 +85,13 @@ export function VoiceStageView({
   dspDisabled,
   webcamQuality,
   screenQuality,
+  onlineInvitableFriends,
+  addingFriendToCall,
+  chatMessages,
+  chatLoading,
+  myUserId,
+  onSendChatMessage,
+  onAddFriendToCall,
   onDismissNotice,
   onToggleFocus,
   onVolumeChange,
@@ -62,9 +102,48 @@ export function VoiceStageView({
   onToggleScreen,
   onChangeScreenQuality,
   onOpenSettings,
-  onShowChat,
   onLeaveCall,
 }: VoiceStageViewProps) {
+  const [camLayoutMode, setCamLayoutMode] = useState<CamLayoutMode>("auto");
+  const [rightDrawer, setRightDrawer] = useState<RightDrawerMode>("participants");
+  const [isStageFullscreen, setIsStageFullscreen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState("");
+  const [sendingChat, setSendingChat] = useState(false);
+
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const chatBottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsStageFullscreen(document.fullscreenElement === stageContainerRef.current);
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (rightDrawer === "chat") {
+      chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [chatMessages.length, rightDrawer]);
+
+  const handleToggleStageFullscreen = () => {
+    const el = stageContainerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      el.requestFullscreen().catch(() => {});
+    }
+  };
+
+  const cycleCamLayout = () => {
+    setCamLayoutMode((prev) =>
+      prev === "auto" ? "portrait" : prev === "portrait" ? "landscape" : "auto"
+    );
+  };
+
   const selfParticipant = useMemo(
     () => snapshot.participants.find((p) => p.isSelf) || null,
     [snapshot.participants]
@@ -108,6 +187,24 @@ export function VoiceStageView({
     return [...screens, ...camsAndVoice];
   }, [snapshot.participants]);
 
+  const activeWebcamCount = useMemo(
+    () => stageTiles.filter((t) => t.kind === "webcam").length,
+    [stageTiles]
+  );
+  const hasScreenshare = useMemo(
+    () => stageTiles.some((t) => t.kind === "screen"),
+    [stageTiles]
+  );
+
+  // Smart orientation: 2 active webcams -> portrait side-by-side; >=3 webcams -> landscape 16:9
+  const effectiveOrientation: "portrait" | "landscape" | "default" = useMemo(() => {
+    if (camLayoutMode === "portrait") return "portrait";
+    if (camLayoutMode === "landscape") return "landscape";
+    if (activeWebcamCount === 2 && !hasScreenshare) return "portrait";
+    if (activeWebcamCount >= 3) return "landscape";
+    return "default";
+  }, [camLayoutMode, activeWebcamCount, hasScreenshare]);
+
   const focusedTile = useMemo(
     () => (focusedTileId ? stageTiles.find((t) => t.id === focusedTileId) || null : null),
     [focusedTileId, stageTiles]
@@ -118,18 +215,35 @@ export function VoiceStageView({
     remoteParticipants.every((p) => p.stats.connectionType === "lan");
 
   const gridColsClass =
-    stageTiles.length <= 1
-      ? "grid-cols-1"
-      : stageTiles.length === 2
-        ? "grid-cols-1 md:grid-cols-2"
-        : stageTiles.length <= 4
-          ? "grid-cols-2"
-          : "grid-cols-2 xl:grid-cols-3";
+    effectiveOrientation === "portrait" && stageTiles.length === 2
+      ? "grid-cols-2 max-w-4xl mx-auto w-full items-center"
+      : stageTiles.length <= 1
+        ? "grid-cols-1"
+        : stageTiles.length === 2
+          ? "grid-cols-1 md:grid-cols-2"
+          : stageTiles.length <= 4
+            ? "grid-cols-2"
+            : "grid-cols-2 xl:grid-cols-3";
+
+  const handleChatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = chatDraft.trim();
+    if (!text || sendingChat) return;
+    setSendingChat(true);
+    setChatDraft("");
+    try {
+      await onSendChatMessage(text);
+    } catch {
+      setChatDraft(text);
+    } finally {
+      setSendingChat(false);
+    }
+  };
 
   return (
     <div className="flex flex-1 flex-col min-h-0 bg-[#0d0f14]">
       {/* Call Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#11141c] px-4">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#11141c] px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
             <Volume2 className="h-4 w-4" />
@@ -142,31 +256,193 @@ export function VoiceStageView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {allRemotesOnLan && (
-            <span className="hidden xl:inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+            <span className="hidden 2xl:inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
               <Wifi className="h-3.5 w-3.5" />
-              LAN Direkt · 0 kbit/s Upload
+              LAN Direkt (Heimnetz)
             </span>
           )}
 
-          <span className="hidden md:inline-flex items-center rounded-lg border border-indigo-500/20 bg-indigo-500/10 px-2 py-1 font-mono text-[11px] text-indigo-300">
-            Opus 256k Stereo
-          </span>
+          {/* Add friend to 1-on-1 call (Auto-Group) */}
+          {callMeta.kind === "dm" && (
+            <div className="relative">
+              <button
+                type="button"
+                disabled={addingFriendToCall}
+                onClick={() => setInviteOpen((v) => !v)}
+                title="Weiteren Online-Freund hinzufügen (erstellt automatisch eine Gruppe)"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition-colors"
+              >
+                {addingFriendToCall ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <UserPlus className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">Freund hinzufügen</span>
+              </button>
 
+              {inviteOpen && (
+                <div className="absolute right-0 top-11 z-40 w-72 rounded-2xl border border-white/10 bg-[#151924] p-3 shadow-2xl">
+                  <div className="flex items-center justify-between pb-2 border-b border-white/[0.07]">
+                    <span className="text-xs font-semibold text-white">
+                      Freund zum Call hinzufügen
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setInviteOpen(false)}
+                      className="rounded p-0.5 text-zinc-400 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <p className="mt-2 text-[11px] text-zinc-400">
+                    Erstellt automatisch eine Gruppe und erweitert den Call nahtlos.
+                  </p>
+                  <div className="mt-2.5 max-h-52 space-y-1.5 overflow-y-auto">
+                    {onlineInvitableFriends.length === 0 ? (
+                      <div className="rounded-xl bg-white/[0.03] px-3 py-4 text-center text-xs text-zinc-500">
+                        Keine weiteren Freunde sind gerade online.
+                      </div>
+                    ) : (
+                      onlineInvitableFriends.map((friend) => (
+                        <button
+                          key={friend.id}
+                          type="button"
+                          disabled={addingFriendToCall}
+                          onClick={async () => {
+                            setInviteOpen(false);
+                            await onAddFriendToCall(friend);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-2.5 py-2 text-left hover:bg-indigo-500/20 transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                              style={{ backgroundColor: friend.avatar_color }}
+                            >
+                              {getInitials(friend.username)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-white">
+                                {friend.username}
+                              </div>
+                              <div className="font-mono text-[10px] text-zinc-400">
+                                #{friend.tag}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            Einladen
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Cam Format Toggle: Auto / Portrait / Landscape */}
           <button
             type="button"
-            onClick={onShowChat}
+            onClick={cycleCamLayout}
+            title={`Kamera-Format umschalten (Aktuell: ${
+              camLayoutMode === "auto"
+                ? `Auto → ${effectiveOrientation === "portrait" ? "Hochformat" : "Querformat"}`
+                : camLayoutMode === "portrait"
+                  ? "Hochformat"
+                  : "Querformat"
+            })`}
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors"
           >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Chat</span>
+            {camLayoutMode === "auto" ? (
+              <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+            ) : camLayoutMode === "portrait" ? (
+              <RectangleVertical className="h-3.5 w-3.5 text-violet-400" />
+            ) : (
+              <RectangleHorizontal className="h-3.5 w-3.5 text-sky-400" />
+            )}
+            <span className="hidden md:inline">
+              {camLayoutMode === "auto"
+                ? "Auto"
+                : camLayoutMode === "portrait"
+                  ? "Hochformat"
+                  : "Querformat"}
+            </span>
           </button>
 
-          <span className="inline-flex items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-xs font-medium text-zinc-300">
+          {/* Fullscreen for entire camera container */}
+          <button
+            type="button"
+            onClick={handleToggleStageFullscreen}
+            title={isStageFullscreen ? "Gesamt-Vollbild beenden" : "Alle Cams im Vollbild"}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors"
+          >
+            {isStageFullscreen ? (
+              <Minimize className="h-3.5 w-3.5 text-indigo-300" />
+            ) : (
+              <Maximize className="h-3.5 w-3.5 text-zinc-300" />
+            )}
+            <span className="hidden xl:inline">Vollbild</span>
+          </button>
+
+          {/* In-Call Chat Drawer toggle */}
+          <button
+            type="button"
+            onClick={() =>
+              setRightDrawer((prev) => (prev === "chat" ? "participants" : "chat"))
+            }
+            title="In-Call Chat-Drawer ein-/ausblenden"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              rightDrawer === "chat"
+                ? "border-indigo-500/40 bg-indigo-500/20 text-indigo-200"
+                : "border-white/10 bg-white/[0.05] text-zinc-200 hover:bg-white/10"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Chat</span>
+          </button>
+
+          {/* Participants count / toggle */}
+          <button
+            type="button"
+            onClick={() =>
+              setRightDrawer((prev) =>
+                prev === "participants" ? "collapsed" : "participants"
+              )
+            }
+            title="Teilnehmer & Diagnose ein-/ausblenden"
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+              rightDrawer === "participants"
+                ? "border-white/15 bg-white/[0.09] text-white"
+                : "border-white/10 bg-white/[0.05] text-zinc-300 hover:bg-white/10"
+            }`}
+          >
             <Users className="h-3.5 w-3.5 text-zinc-400" />
-            {snapshot.participants.length}
-          </span>
+            <span>{snapshot.participants.length}</span>
+          </button>
+
+          {/* Collapse/Expand right sidebar arrow button */}
+          <button
+            type="button"
+            onClick={() =>
+              setRightDrawer((prev) => (prev === "collapsed" ? "participants" : "collapsed"))
+            }
+            title={
+              rightDrawer === "collapsed"
+                ? "Rechte Seitenleiste ausklappen"
+                : "Rechte Seitenleiste einklappen"
+            }
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+          >
+            {rightDrawer === "collapsed" ? (
+              <ChevronLeft className="h-4 w-4" />
+            ) : (
+              <ChevronRight className="h-4 w-4" />
+            )}
+          </button>
         </div>
       </header>
 
@@ -188,9 +464,25 @@ export function VoiceStageView({
         </div>
       )}
 
-      {/* Stage + Right Diagnostics/Volume Drawer */}
+      {/* Stage + Collapsible Right Sidebar (Participants OR In-Call Chat Drawer) */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        <div className="flex flex-1 flex-col min-w-0 p-4 overflow-hidden">
+        <div
+          ref={stageContainerRef}
+          className={`relative flex flex-1 flex-col min-w-0 p-4 overflow-hidden ${
+            isStageFullscreen ? "bg-[#0a0c10]" : ""
+          }`}
+        >
+          {isStageFullscreen && (
+            <button
+              type="button"
+              onClick={handleToggleStageFullscreen}
+              className="absolute right-4 top-4 z-30 inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md hover:bg-indigo-500 transition-colors"
+            >
+              <Minimize className="h-3.5 w-3.5" />
+              <span>Vollbild beenden</span>
+            </button>
+          )}
+
           {focusedTile ? (
             <div className="flex flex-1 flex-col gap-3 min-h-0">
               <div className="flex-1 min-h-0">
@@ -219,6 +511,7 @@ export function VoiceStageView({
                   key={tile.id}
                   tile={tile}
                   isFocused={false}
+                  orientation={effectiveOrientation}
                   onToggleFocus={onToggleFocus}
                 />
               ))}
@@ -226,25 +519,134 @@ export function VoiceStageView({
           )}
         </div>
 
-        {/* Participant Volume (0–200%) & Live Diagnostics Sidebar */}
-        <aside className="hidden lg:flex w-72 shrink-0 flex-col border-l border-white/[0.07] bg-[#10131a]">
-          <div className="flex items-center justify-between border-b border-white/[0.05] px-3.5 py-2.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              Teilnehmer & Diagnose
-            </span>
-            <span className="text-[10px] text-zinc-500">0–200 %</span>
-          </div>
-          <div className="flex-1 space-y-2 overflow-y-auto p-3">
-            {snapshot.participants.map((p) => (
-              <ParticipantRow
-                key={p.peerId}
-                participant={p}
-                onVolumeChange={onVolumeChange}
-                onToggleLocalMute={onToggleLocalMute}
-              />
-            ))}
-          </div>
-        </aside>
+        {/* Collapsible Right Drawer: Participants & Diagnostics OR In-Call Chat */}
+        {rightDrawer !== "collapsed" && (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-white/[0.07] bg-[#10131a]">
+            {/* Drawer Header with Tabs + Collapse Arrow */}
+            <div className="flex items-center justify-between border-b border-white/[0.06] px-2.5 py-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setRightDrawer("participants")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    rightDrawer === "participants"
+                      ? "bg-white/[0.09] text-white"
+                      : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Teilnehmer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightDrawer("chat")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    rightDrawer === "chat"
+                      ? "bg-indigo-500/20 text-indigo-200"
+                      : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Chat</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRightDrawer("collapsed")}
+                title="Seitenleiste einklappen"
+                className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+
+            {rightDrawer === "participants" ? (
+              <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                {snapshot.participants.map((p) => (
+                  <ParticipantRow
+                    key={p.peerId}
+                    participant={p}
+                    onVolumeChange={onVolumeChange}
+                    onToggleLocalMute={onToggleLocalMute}
+                  />
+                ))}
+              </div>
+            ) : (
+              /* In-Call Chat Drawer */
+              <div className="flex flex-1 flex-col min-h-0">
+                <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                  {chatLoading ? (
+                    <div className="py-6 text-center text-xs text-zinc-500">
+                      Lade Nachrichten…
+                    </div>
+                  ) : chatMessages.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-zinc-500">
+                      Noch keine Nachrichten in diesem Chat.
+                    </div>
+                  ) : (
+                    chatMessages.map((m) => {
+                      const isOwn = m.sender_id === myUserId;
+                      const senderName = m.sender
+                        ? m.sender.username
+                        : isOwn
+                          ? "Du"
+                          : "Teilnehmer";
+                      const senderColor = m.sender?.avatar_color || "#6366f1";
+                      return (
+                        <div key={m.id} className="flex items-start gap-2.5">
+                          <div
+                            className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                            style={{ backgroundColor: senderColor }}
+                          >
+                            {getInitials(senderName)}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="truncate text-xs font-semibold text-zinc-100">
+                                {senderName}
+                              </span>
+                              <span className="text-[10px] text-zinc-500">
+                                {formatTime(m.created_at)}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
+                              {m.content}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={chatBottomRef} />
+                </div>
+
+                <form
+                  onSubmit={handleChatSubmit}
+                  className="shrink-0 border-t border-white/[0.06] p-2.5"
+                >
+                  <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0d0f14] px-2.5 py-1.5 focus-within:border-indigo-500">
+                    <input
+                      type="text"
+                      value={chatDraft}
+                      onChange={(e) => setChatDraft(e.target.value)}
+                      placeholder="Nachricht schreiben…"
+                      maxLength={2000}
+                      className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-zinc-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!chatDraft.trim() || sendingChat}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500 text-white hover:bg-indigo-400 disabled:opacity-40 transition-colors"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </aside>
+        )}
       </div>
 
       {/* Bottom Call Dock */}

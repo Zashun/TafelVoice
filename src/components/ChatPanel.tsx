@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Hash, Phone, Send, Volume2 } from "lucide-react";
+import { Hash, Phone, Send, Video, Volume2 } from "lucide-react";
 import { ChatMessage, Profile, PresenceStatus, formatHandle, getInitials } from "../types/social";
 
 interface ChatPanelProps {
@@ -12,7 +12,7 @@ interface ChatPanelProps {
   dmFriend?: Profile;
   dmFriendStatus?: PresenceStatus;
   onSendMessage: (content: string) => Promise<void>;
-  onCallFriend?: (friend: Profile) => void;
+  onCallFriend?: (friend: Profile, withVideo?: boolean) => void;
   onJoinGroupVoice?: () => void;
   isInThisVoice?: boolean;
 }
@@ -98,20 +98,36 @@ export function ChatPanel({
 
         <div className="flex items-center gap-2">
           {mode === "dm" && dmFriend && onCallFriend && (
-            <button
-              type="button"
-              onClick={() => onCallFriend(dmFriend)}
-              disabled={dmFriendStatus === "offline"}
-              title={
-                dmFriendStatus === "offline"
-                  ? "Freund ist offline"
-                  : `${formatHandle(dmFriend)} anrufen`
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-            >
-              <Phone className="h-3.5 w-3.5" />
-              <span>Anrufen</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onCallFriend(dmFriend, false)}
+                disabled={dmFriendStatus === "offline"}
+                title={
+                  dmFriendStatus === "offline"
+                    ? "Freund ist offline"
+                    : `${formatHandle(dmFriend)} anrufen (Audio)`
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <Phone className="h-3.5 w-3.5" />
+                <span>Anrufen</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onCallFriend(dmFriend, true)}
+                disabled={dmFriendStatus === "offline"}
+                title={
+                  dmFriendStatus === "offline"
+                    ? "Freund ist offline"
+                    : `${formatHandle(dmFriend)} per Video anrufen`
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <Video className="h-3.5 w-3.5" />
+                <span>Video</span>
+              </button>
+            </>
           )}
 
           {mode === "group" && onJoinGroupVoice && (

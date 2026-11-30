@@ -24,6 +24,7 @@ interface VideoTileProps {
   tile: StageTile;
   isFocused: boolean;
   compact?: boolean;
+  orientation?: "portrait" | "landscape" | "default";
   onToggleFocus: (tileId: string) => void;
 }
 
@@ -40,7 +41,13 @@ function formatBitrate(kbps: number): string {
   return `${kbps} kbit/s`;
 }
 
-export function VideoTile({ tile, isFocused, compact = false, onToggleFocus }: VideoTileProps) {
+export function VideoTile({
+  tile,
+  isFocused,
+  compact = false,
+  orientation = "default",
+  onToggleFocus,
+}: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { participant, kind, stream } = tile;
@@ -69,6 +76,16 @@ export function VideoTile({ tile, isFocused, compact = false, onToggleFocus }: V
 
   const hasVideo = (kind === "webcam" || kind === "screen") && Boolean(stream);
   const isLan = participant.stats.connectionType === "lan";
+  const isP2P = participant.stats.connectionType === "p2p";
+  const isRelay = participant.stats.connectionType === "relay";
+
+  const sizeClass = compact
+    ? "h-28 w-48 shrink-0"
+    : orientation === "portrait" && kind === "webcam"
+      ? "h-full max-h-full aspect-[3/4] max-w-full mx-auto min-h-[240px]"
+      : orientation === "landscape" && kind === "webcam"
+        ? "w-full max-h-full aspect-video mx-auto self-center min-h-[180px]"
+        : "h-full w-full min-h-[180px]";
 
   return (
     <div
@@ -86,7 +103,7 @@ export function VideoTile({ tile, isFocused, compact = false, onToggleFocus }: V
         participant.isSpeaking && kind !== "screen"
           ? "border-emerald-400/80 shadow-[0_0_0_2px_rgba(52,211,153,0.22)]"
           : "border-white/[0.07] hover:border-indigo-400/40"
-      } ${compact ? "h-28 w-48 shrink-0" : "h-full w-full min-h-[180px]"}`}
+      } ${sizeClass}`}
     >
       {hasVideo ? (
         <video
@@ -125,15 +142,23 @@ export function VideoTile({ tile, isFocused, compact = false, onToggleFocus }: V
                 <div className="mt-1 flex items-center justify-center gap-2 text-[11px] text-zinc-400">
                   <span
                     className={`inline-flex items-center gap-1 ${
-                      isLan ? "text-emerald-400" : "text-sky-400"
+                      isLan
+                        ? "text-emerald-400"
+                        : isP2P
+                          ? "text-sky-400"
+                          : isRelay
+                            ? "text-amber-400"
+                            : "text-zinc-400"
                     }`}
                   >
                     <Wifi className="h-3 w-3" />
                     {isLan
-                      ? "LAN Direkt"
-                      : participant.stats.connectionType === "p2p"
-                        ? "Internet P2P"
-                        : "Verbindet…"}
+                      ? "LAN Direkt (Heimnetz)"
+                      : isP2P
+                        ? "P2P Direkt (Internet)"
+                        : isRelay
+                          ? "TURN Relay"
+                          : "Verbindet…"}
                   </span>
                   {participant.stats.pingMs !== null && (
                     <span>· {participant.stats.pingMs} ms</span>

@@ -7,6 +7,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import {
@@ -25,7 +26,7 @@ interface FriendsDashboardProps {
   onAcceptRequest: (friendshipId: string) => Promise<void>;
   onDeleteFriendship: (friendshipId: string) => Promise<void>;
   onOpenDm: (friend: Profile) => void;
-  onCallFriend: (friend: Profile) => void;
+  onCallFriend: (friend: Profile, withVideo?: boolean) => void;
 }
 
 export function FriendsDashboard({
@@ -263,16 +264,30 @@ export function FriendsDashboard({
                         <button
                           type="button"
                           disabled={!isOnline}
-                          onClick={() => onCallFriend(item.profile)}
+                          onClick={() => onCallFriend(item.profile, false)}
                           title={
                             isOnline
-                              ? `${formatHandle(item.profile)} anrufen`
+                              ? `${formatHandle(item.profile)} anrufen (Audio)`
                               : "Freund ist offline"
                           }
                           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
                         >
                           <Phone className="h-3.5 w-3.5" />
                           <span>Anrufen</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isOnline}
+                          onClick={() => onCallFriend(item.profile, true)}
+                          title={
+                            isOnline
+                              ? `${formatHandle(item.profile)} per Video anrufen`
+                              : "Freund ist offline"
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                        >
+                          <Video className="h-3.5 w-3.5" />
+                          <span>Video</span>
                         </button>
                         <button
                           type="button"

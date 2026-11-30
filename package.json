@@ -1,7 +1,7 @@
 {
   "name": "tafelvoice",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Ressourcenschonende serverless Tauri v2 Voice-, Webcam- & Screensharing-App",
   "type": "module",
   "scripts": {

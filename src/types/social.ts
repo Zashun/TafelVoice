@@ -60,6 +60,21 @@ export interface CallSignalPayload {
   fromTag: string;
   fromAvatarColor: string;
   toUserId: string;
+  withVideo?: boolean;
+  groupId?: string;
+  groupInviteCode?: string;
+  groupName?: string;
+  groupVoiceChannelName?: string;
+}
+
+export interface GroupUpgradePayload {
+  groupId: string;
+  inviteCode: string;
+  groupName: string;
+  voiceChannelName: string;
+  roomName: string;
+  roomSecret: string;
+  fromUsername: string;
 }
 
 export interface ActiveCallMeta {

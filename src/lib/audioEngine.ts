@@ -22,35 +22,60 @@ export function getSharedAudioContext(): AudioContext {
  * Captures the local microphone in studio quality (48 kHz stereo where supported).
  * Browser DSP (echoCancellation, noiseSuppression, autoGainControl) is OFF by default
  * for clean XLR / studio interface audio & OBS compatibility.
+ *
+ * Always prefers `{ exact: deviceId }` when a saved deviceId is provided,
+ * and only falls back to the system default if that device was unplugged.
  */
 export async function captureMicrophone(
   deviceId: string | null,
   processing: AudioProcessingSettings
 ): Promise<MediaStream> {
-  const baseAudio: MediaTrackConstraints = {
+  const hasSpecificDevice = Boolean(deviceId && deviceId !== "default");
+
+  const studioConstraints: MediaTrackConstraints = {
     echoCancellation: processing.echoCancellation,
     noiseSuppression: processing.noiseSuppression,
     autoGainControl: processing.autoGainControl,
     channelCount: { ideal: 2 },
     sampleRate: { ideal: 48000 },
     sampleSize: { ideal: 16 },
-    ...(deviceId && deviceId !== "default" ? { deviceId: { exact: deviceId } } : {}),
+    ...(hasSpecificDevice ? { deviceId: { exact: deviceId! } } : {}),
+  };
+
+  const applyHint = (stream: MediaStream) => {
+    const track = stream.getAudioTracks()[0];
+    if (track && "contentHint" in track) {
+      track.contentHint = "music";
+    }
+    return stream;
   };
 
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: baseAudio,
+      audio: studioConstraints,
       video: false,
     });
-    const track = stream.getAudioTracks()[0];
-    if (track && "contentHint" in track) {
-      // Hint Chromium Opus encoder to preserve full musical/studio frequency spectrum
-      track.contentHint = "music";
-    }
-    return stream;
+    return applyHint(stream);
   } catch {
-    // Fallback without exact deviceId or stereo hints if hardware rejects them
-    const stream = await navigator.mediaDevices.getUserMedia({
+    // Second attempt: keep exact deviceId but drop stereo/sampleRate hints (for mono USB mics)
+    if (hasSpecificDevice) {
+      try {
+        const exactStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: processing.echoCancellation,
+            noiseSuppression: processing.noiseSuppression,
+            autoGainControl: processing.autoGainControl,
+            deviceId: { exact: deviceId! },
+          },
+          video: false,
+        });
+        return applyHint(exactStream);
+      } catch {
+        // Device was likely unplugged — fall through to system default
+      }
+    }
+
+    const fallbackStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: processing.echoCancellation,
         noiseSuppression: processing.noiseSuppression,
@@ -58,36 +83,112 @@ export async function captureMicrophone(
       },
       video: false,
     });
-    return stream;
+    return applyHint(fallbackStream);
   }
 }
 
 /**
  * Captures local webcam with chosen resolution & FPS (720p30 up to 1080p60).
+ * Uses `{ exact: deviceId }` when a saved device is selected, with fallback if unplugged.
  */
 export async function captureWebcam(
   deviceId: string | null,
   preset: VideoQualityPreset
 ): Promise<MediaStream> {
   const spec = VIDEO_QUALITY_PRESETS[preset];
+  const hasSpecificDevice = Boolean(deviceId && deviceId !== "default");
+
+  const applyHint = (stream: MediaStream) => {
+    const track = stream.getVideoTracks()[0];
+    if (track && "contentHint" in track) {
+      track.contentHint = "motion";
+    }
+    return stream;
+  };
+
   const videoConstraints: MediaTrackConstraints = {
     width: { ideal: spec.width },
     height: { ideal: spec.height },
     frameRate: { ideal: spec.fps, max: spec.fps },
-    ...(deviceId && deviceId !== "default" ? { deviceId: { exact: deviceId } } : {}),
+    ...(hasSpecificDevice ? { deviceId: { exact: deviceId! } } : {}),
   };
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: videoConstraints,
-    audio: false,
-  });
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: videoConstraints,
+      audio: false,
+    });
+    return applyHint(stream);
+  } catch {
+    if (hasSpecificDevice) {
+      try {
+        // Keep exact camera without strict fps/resolution caps
+        const exactStream = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: deviceId! } },
+          audio: false,
+        });
+        return applyHint(exactStream);
+      } catch {
+        // Camera unplugged — fall back to default webcam
+      }
+    }
 
-  const track = stream.getVideoTracks()[0];
-  if (track && "contentHint" in track) {
-    track.contentHint = "motion";
+    const fallbackStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        width: { ideal: spec.width },
+        height: { ideal: spec.height },
+        frameRate: { ideal: spec.fps, max: spec.fps },
+      },
+      audio: false,
+    });
+    return applyHint(fallbackStream);
   }
+}
 
-  return stream;
+export interface VideoTrackInfo {
+  width: number;
+  height: number;
+  fps: number;
+}
+
+/**
+ * Reads the actually active width, height and frameRate from a live video stream.
+ */
+export function getTrackVideoInfo(stream: MediaStream | null): VideoTrackInfo | null {
+  if (!stream) return null;
+  const track = stream.getVideoTracks()[0];
+  if (!track) return null;
+  const settings = track.getSettings();
+  const width = Math.round(settings.width || 0);
+  const height = Math.round(settings.height || 0);
+  const fps = Math.round(settings.frameRate || 0);
+  if (!width && !height && !fps) return null;
+  return { width, height, fps };
+}
+
+/**
+ * Attempts to apply resolution & FPS constraints in-place on an active webcam track.
+ * Returns true if the track accepted the constraints and matches the target closely.
+ */
+export async function applyWebcamConstraints(
+  track: MediaStreamTrack,
+  preset: VideoQualityPreset
+): Promise<boolean> {
+  const spec = VIDEO_QUALITY_PRESETS[preset];
+  try {
+    await track.applyConstraints({
+      width: { ideal: spec.width },
+      height: { ideal: spec.height },
+      frameRate: { ideal: spec.fps, max: spec.fps },
+    });
+    const actual = track.getSettings();
+    const widthOk = !actual.width || Math.abs(actual.width - spec.width) <= 320;
+    const heightOk = !actual.height || Math.abs(actual.height - spec.height) <= 180;
+    const fpsOk = !actual.frameRate || Math.abs(actual.frameRate - spec.fps) <= 12;
+    return widthOk && heightOk && fpsOk;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -164,6 +265,137 @@ export class AudioLevelMeter {
     this.source = null;
     this.analyser = null;
     this.data = null;
+  }
+}
+
+/**
+ * Manual Voicegate (Noise Gate) built with Web Audio API:
+ * MediaStreamSource -> AnalyserNode -> GainNode -> MediaStreamDestination
+ *
+ * - Threshold in dB (-60 dB to 0 dB; at -60 dB the gate stays open)
+ * - Hold time (~150 ms) so word endings are never clipped
+ * - Smooth fast attack (5 ms) and gentle release (25 ms)
+ */
+export class VoiceGatePipeline {
+  private ctx: AudioContext;
+  private source: MediaStreamAudioSourceNode;
+  private analyser: AnalyserNode;
+  private gainNode: GainNode;
+  private destination: MediaStreamAudioDestinationNode;
+  private timeData: Float32Array<ArrayBuffer>;
+  private timerId: number | null = null;
+
+  private thresholdDb: number;
+  private readonly holdMs = 150;
+  private lastAboveThresholdTs = 0;
+  private gateOpen = true;
+  private currentDb = -60;
+  private currentRms = 0;
+
+  public readonly outputStream: MediaStream;
+
+  constructor(rawStream: MediaStream, initialThresholdDb = -60) {
+    this.ctx = getSharedAudioContext();
+    this.thresholdDb = Math.max(-60, Math.min(0, initialThresholdDb));
+
+    this.source = this.ctx.createMediaStreamSource(rawStream);
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 512;
+    this.analyser.smoothingTimeConstant = 0.25;
+
+    this.gainNode = this.ctx.createGain();
+    this.gainNode.gain.value = this.thresholdDb <= -60 ? 1 : 0;
+    this.gateOpen = this.thresholdDb <= -60;
+
+    this.destination = this.ctx.createMediaStreamDestination();
+
+    // Wire pipeline: Source -> Analyser -> Gain -> Destination
+    this.source.connect(this.analyser);
+    this.analyser.connect(this.gainNode);
+    this.gainNode.connect(this.destination);
+
+    this.outputStream = this.destination.stream;
+    const outTrack = this.outputStream.getAudioTracks()[0];
+    if (outTrack && "contentHint" in outTrack) {
+      outTrack.contentHint = "music";
+    }
+
+    this.timeData = new Float32Array(new ArrayBuffer(this.analyser.fftSize * 4));
+    this.startLoop();
+  }
+
+  private startLoop(): void {
+    // 50 Hz (~20 ms tick) for responsive gate opening & accurate 150 ms hold
+    this.timerId = window.setInterval(() => {
+      this.analyser.getFloatTimeDomainData(this.timeData);
+      let sumSq = 0;
+      for (let i = 0; i < this.timeData.length; i++) {
+        const s = this.timeData[i];
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / this.timeData.length);
+      this.currentRms = rms;
+      const db = rms > 1e-6 ? 20 * Math.log10(rms) : -100;
+      this.currentDb = Math.max(-60, Math.min(0, db));
+
+      const now = performance.now();
+      const audioNow = this.ctx.currentTime;
+
+      if (this.thresholdDb <= -60) {
+        // Gate disabled / fully open
+        if (!this.gateOpen) {
+          this.gateOpen = true;
+          this.gainNode.gain.setTargetAtTime(1, audioNow, 0.005);
+        }
+        return;
+      }
+
+      if (db >= this.thresholdDb) {
+        this.lastAboveThresholdTs = now;
+        if (!this.gateOpen) {
+          this.gateOpen = true;
+          this.gainNode.gain.setTargetAtTime(1, audioNow, 0.005);
+        }
+      } else if (this.gateOpen && now - this.lastAboveThresholdTs >= this.holdMs) {
+        this.gateOpen = false;
+        this.gainNode.gain.setTargetAtTime(0, audioNow, 0.025);
+      }
+    }, 20);
+  }
+
+  setThresholdDb(db: number): void {
+    this.thresholdDb = Math.max(-60, Math.min(0, db));
+    if (this.thresholdDb <= -60) {
+      this.gateOpen = true;
+      this.gainNode.gain.setTargetAtTime(1, this.ctx.currentTime, 0.005);
+    }
+  }
+
+  getLevelDb(): number {
+    return this.currentDb;
+  }
+
+  getNormalizedLevel(): number {
+    return Math.min(1, this.currentRms * 3.2);
+  }
+
+  isGateOpen(): boolean {
+    return this.gateOpen;
+  }
+
+  dispose(): void {
+    if (this.timerId !== null) {
+      window.clearInterval(this.timerId);
+      this.timerId = null;
+    }
+    try {
+      this.source.disconnect();
+      this.analyser.disconnect();
+      this.gainNode.disconnect();
+    } catch {
+      // ignore
+    }
+    this.outputStream.getTracks().forEach((t) => t.stop());
   }
 }
 

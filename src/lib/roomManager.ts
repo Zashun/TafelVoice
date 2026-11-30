@@ -11,6 +11,8 @@ import {
 } from "../types/rtc";
 import {
   AudioLevelMeter,
+  VoiceGatePipeline,
+  applyWebcamConstraints,
   captureMicrophone,
   captureScreen,
   captureWebcam,
@@ -133,9 +135,12 @@ export class TafelRoomManager {
     noiseSuppression: false,
     autoGainControl: false,
   };
+  private voiceGateThresholdDb = -60;
   private webcamQuality: VideoQualityPreset = "1080p30";
   private screenQuality: VideoQualityPreset = "1080p60";
 
+  private rawLocalAudioStream: MediaStream | null = null;
+  private voiceGate: VoiceGatePipeline | null = null;
   private localAudioStream: MediaStream | null = null;
   private localWebcamStream: MediaStream | null = null;
   private localScreenStream: MediaStream | null = null;
@@ -293,6 +298,7 @@ export class TafelRoomManager {
       micId?: string;
       camId?: string;
       audioProcessing?: AudioProcessingSettings;
+      voiceGateThresholdDb?: number;
       webcamQuality?: VideoQualityPreset;
       screenQuality?: VideoQualityPreset;
       startMuted?: boolean;
@@ -332,6 +338,9 @@ export class TafelRoomManager {
     if (options?.micId) this.selectedMicId = options.micId;
     if (options?.camId) this.selectedCamId = options.camId;
     if (options?.audioProcessing) this.audioProcessing = { ...options.audioProcessing };
+    if (typeof options?.voiceGateThresholdDb === "number") {
+      this.voiceGateThresholdDb = options.voiceGateThresholdDb;
+    }
     if (options?.webcamQuality) this.webcamQuality = options.webcamQuality;
     if (options?.screenQuality) this.screenQuality = options.screenQuality;
 
@@ -1150,9 +1159,22 @@ export class TafelRoomManager {
     });
   }
 
+  setVoiceGateThreshold(db: number): void {
+    this.voiceGateThresholdDb = Math.max(-60, Math.min(0, db));
+    this.voiceGate?.setThresholdDb(this.voiceGateThresholdDb);
+  }
+
   private async initLocalAudio(): Promise<void> {
     this.localLevelMeter?.dispose();
     this.localLevelMeter = null;
+
+    this.voiceGate?.dispose();
+    this.voiceGate = null;
+
+    if (this.rawLocalAudioStream) {
+      this.rawLocalAudioStream.getTracks().forEach((t) => t.stop());
+      this.rawLocalAudioStream = null;
+    }
 
     if (this.localAudioStream) {
       this.localAudioStream.getTracks().forEach((t) => t.stop());
@@ -1160,12 +1182,16 @@ export class TafelRoomManager {
     }
 
     try {
-      const stream = await captureMicrophone(this.selectedMicId, this.audioProcessing);
-      stream.getAudioTracks().forEach((t) => {
+      const rawStream = await captureMicrophone(this.selectedMicId, this.audioProcessing);
+      this.rawLocalAudioStream = rawStream;
+      const gate = new VoiceGatePipeline(rawStream, this.voiceGateThresholdDb);
+      this.voiceGate = gate;
+      const gatedStream = gate.outputStream;
+      gatedStream.getAudioTracks().forEach((t) => {
         t.enabled = !this.isMuted;
       });
-      this.localAudioStream = stream;
-      this.localLevelMeter = new AudioLevelMeter(stream);
+      this.localAudioStream = gatedStream;
+      this.localLevelMeter = new AudioLevelMeter(gatedStream);
       this.micWarning = null;
     } catch (err) {
       this.localAudioStream = createSilentAudioStream();
@@ -1185,12 +1211,16 @@ export class TafelRoomManager {
 
     if (this.status.phase === "idle") return;
 
+    const oldRawStream = this.rawLocalAudioStream;
+    const oldGate = this.voiceGate;
     const oldStream = this.localAudioStream;
     this.localLevelMeter?.dispose();
     this.localLevelMeter = null;
 
     try {
-      const newStream = await captureMicrophone(deviceId, processing);
+      const newRawStream = await captureMicrophone(deviceId, processing);
+      const newGate = new VoiceGatePipeline(newRawStream, this.voiceGateThresholdDb);
+      const newStream = newGate.outputStream;
       const newTrack = newStream.getAudioTracks()[0];
       if (newTrack) {
         newTrack.enabled = !this.isMuted;
@@ -1206,10 +1236,16 @@ export class TafelRoomManager {
         }
       }
 
+      this.rawLocalAudioStream = newRawStream;
+      this.voiceGate = newGate;
       this.localAudioStream = newStream;
       this.localLevelMeter = new AudioLevelMeter(newStream);
       this.micWarning = null;
-      oldStream?.getTracks().forEach((t) => t.stop());
+      oldGate?.dispose();
+      oldRawStream?.getTracks().forEach((t) => t.stop());
+      if (oldStream && oldStream !== oldGate?.outputStream) {
+        oldStream.getTracks().forEach((t) => t.stop());
+      }
       this.emit();
     } catch (err) {
       this.micWarning =
@@ -1242,6 +1278,34 @@ export class TafelRoomManager {
     this.broadcastStateUpdate();
     this.emit();
     return this.isDeafened;
+  }
+
+  /**
+   * Applies camera device, resolution (720p/1080p) and FPS (30/60) to the active webcam stream.
+   * Uses `track.applyConstraints()` in-place when keeping the same camera, and falls back to
+   * clean re-capture + `sender.replaceTrack()` if hardware requires a new capture session.
+   */
+  async updateWebcamSettings(deviceId: string, preset: VideoQualityPreset): Promise<void> {
+    const deviceChanged = deviceId !== this.selectedCamId;
+    this.selectedCamId = deviceId;
+    this.webcamQuality = preset;
+
+    if (!this.localWebcamStream) return;
+
+    const existingTrack = this.localWebcamStream.getVideoTracks()[0];
+    if (!deviceChanged && existingTrack) {
+      const applied = await applyWebcamConstraints(existingTrack, preset);
+      if (applied) {
+        for (const r of this.remotes.values()) {
+          await applySenderParameters(r.outgoingWebcamCall?.peerConnection, "webcam");
+        }
+        this.emit();
+        return;
+      }
+    }
+
+    // Re-capture cleanly & hot-swap on all WebRTC video senders
+    await this.startWebcam(deviceId, preset);
   }
 
   async startWebcam(deviceId?: string, preset?: VideoQualityPreset): Promise<void> {
@@ -1458,6 +1522,12 @@ export class TafelRoomManager {
 
     this.localLevelMeter?.dispose();
     this.localLevelMeter = null;
+
+    this.voiceGate?.dispose();
+    this.voiceGate = null;
+
+    this.rawLocalAudioStream?.getTracks().forEach((t) => t.stop());
+    this.rawLocalAudioStream = null;
 
     this.localAudioStream?.getTracks().forEach((t) => t.stop());
     this.localAudioStream = null;

@@ -31,6 +31,7 @@ export function ParticipantRow({
   const { stats } = participant;
   const isLan = stats.connectionType === "lan";
   const isP2P = stats.connectionType === "p2p";
+  const isRelay = stats.connectionType === "relay";
 
   const connectionTitle =
     stats.localIp || stats.remoteIp
@@ -93,11 +94,19 @@ export function ParticipantRow({
                   ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/25"
                   : isP2P
                     ? "bg-sky-500/15 text-sky-300 border border-sky-500/25"
-                    : "bg-zinc-800 text-zinc-400 border border-white/5"
+                    : isRelay
+                      ? "bg-amber-500/15 text-amber-300 border border-amber-500/25"
+                      : "bg-zinc-800 text-zinc-400 border border-white/5"
               }`}
             >
               {isLan ? <Wifi className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
-              {isLan ? "LAN Direkt" : isP2P ? "Internet P2P" : "Verbindet…"}
+              {isLan
+                ? "LAN Direkt (Heimnetz)"
+                : isP2P
+                  ? "P2P Direkt (Internet)"
+                  : isRelay
+                    ? "TURN Relay"
+                    : "Verbindet…"}
             </span>
 
             <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.04] px-1.5 py-0.5 font-mono text-zinc-300">

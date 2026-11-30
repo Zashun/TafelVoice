@@ -40,7 +40,7 @@ export function isPrivateLanAddress(address?: string | null): boolean {
   }
 
   // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
-  if (ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd")) {
+  if (ip.includes(":") && (ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd"))) {
     return true;
   }
 
@@ -338,10 +338,8 @@ export async function collectPeerDiagnostics(
 
         if (localCandidateType === "relay" || remoteCandidateType === "relay") {
           connectionType = "relay";
-        } else if (
-          (localCandidateType === "host" && remoteCandidateType === "host") ||
-          (isPrivateLanAddress(localIp) && isPrivateLanAddress(remoteIp))
-        ) {
+        } else if (isPrivateLanAddress(remoteIp)) {
+          // Only report LAN Direkt when the remote ICE candidate is genuinely a private LAN IP or .local
           connectionType = "lan";
         } else if (localCandidateType || remoteCandidateType) {
           connectionType = "p2p";
