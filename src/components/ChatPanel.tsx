@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Hash, Phone, Send, Video, Volume2 } from "lucide-react";
-import { ChatMessage, Profile, PresenceStatus, formatHandle, getInitials } from "../types/social";
+import { ChatMessage, Profile, PresenceStatus, formatHandle } from "../types/social";
+import { Avatar } from "./Avatar";
 
 interface ChatPanelProps {
   mode: "dm" | "group";
   title: string;
   subtitle?: string;
+  groupDescription?: string | null;
+  groupAccentColor?: string | null;
   messages: ChatMessage[];
   loading: boolean;
   myUserId: string;
@@ -30,6 +33,8 @@ export function ChatPanel({
   mode,
   title,
   subtitle,
+  groupDescription,
+  groupAccentColor,
   messages,
   loading,
   myUserId,
@@ -69,15 +74,19 @@ export function ChatPanel({
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#11141c] px-5">
         <div className="flex items-center gap-2.5 min-w-0">
           {mode === "group" ? (
-            <Hash className="h-5 w-5 shrink-0 text-zinc-400" />
+            <Hash
+              className="h-5 w-5 shrink-0"
+              style={{ color: groupAccentColor || "#a1a1aa" }}
+            />
           ) : dmFriend ? (
             <div className="relative">
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
-                style={{ backgroundColor: dmFriend.avatar_color }}
-              >
-                {getInitials(dmFriend.username)}
-              </div>
+              <Avatar
+                name={dmFriend.username}
+                color={dmFriend.avatar_color}
+                imageUrl={dmFriend.avatar_url}
+                sizeClass="h-8 w-8"
+                textClass="text-xs"
+              />
               <span
                 className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#11141c] ${
                   dmFriendStatus === "in-call"
@@ -147,6 +156,19 @@ export function ChatPanel({
         </div>
       </header>
 
+      {/* Group Description / Welcome Banner */}
+      {mode === "group" && groupDescription && (
+        <div
+          className="shrink-0 border-b border-white/[0.06] px-5 py-2 text-xs text-zinc-200"
+          style={{
+            backgroundColor: groupAccentColor ? `${groupAccentColor}18` : "rgba(99,102,241,0.08)",
+            borderLeft: `3px solid ${groupAccentColor || "#6366f1"}`,
+          }}
+        >
+          {groupDescription}
+        </div>
+      )}
+
       {/* Message List */}
       <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
         {loading ? (
@@ -166,12 +188,13 @@ export function ChatPanel({
 
             return (
               <div key={m.id} className="group flex items-start gap-3">
-                <div
-                  className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                  style={{ backgroundColor: senderColor }}
-                >
-                  {getInitials(senderName)}
-                </div>
+                <Avatar
+                  name={senderName}
+                  color={senderColor}
+                  imageUrl={m.sender?.avatar_url}
+                  sizeClass="h-9 w-9 mt-0.5"
+                  textClass="text-xs"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
                     <span className="text-xs font-semibold text-zinc-100">{senderName}</span>

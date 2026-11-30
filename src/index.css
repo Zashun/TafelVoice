@@ -1,5 +1,176 @@
 @import "tailwindcss";
 
+:root,
+[data-theme="modern-dark"] {
+  --tv-bg-app: #0d0f14;
+  --tv-bg-rail: #0a0c10;
+  --tv-bg-sidebar: #10131b;
+  --tv-bg-header: #11141c;
+  --tv-bg-surface: #13161f;
+  --tv-bg-dock: #0b0d13;
+  --tv-border: rgba(255, 255, 255, 0.08);
+  --tv-accent: #6366f1;
+  --tv-accent-soft: rgba(99, 102, 241, 0.18);
+  --tv-text: #f4f4f5;
+  --tv-font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+/* ==========================================================================
+   THEME 2: RETRO TERMINAL / WIN95
+   ========================================================================== */
+[data-theme="retro-terminal"] {
+  --tv-bg-app: #09110d;
+  --tv-bg-rail: #050a07;
+  --tv-bg-sidebar: #0c1711;
+  --tv-bg-header: #102018;
+  --tv-bg-surface: #101f17;
+  --tv-bg-dock: #060d09;
+  --tv-border: rgba(52, 211, 153, 0.35);
+  --tv-accent: #10b981;
+  --tv-accent-soft: rgba(16, 185, 129, 0.22);
+  --tv-text: #d1fae5;
+  --tv-font: "Cascadia Mono", "Consolas", "Courier New", monospace;
+}
+
+[data-theme="retro-terminal"] body,
+[data-theme="retro-terminal"] #root {
+  font-family: var(--tv-font);
+  letter-spacing: 0.01em;
+}
+
+[data-theme="retro-terminal"] .bg-\[\#0d0f14\] { background-color: var(--tv-bg-app) !important; }
+[data-theme="retro-terminal"] .bg-\[\#0a0c10\] { background-color: var(--tv-bg-rail) !important; }
+[data-theme="retro-terminal"] .bg-\[\#10131b\],
+[data-theme="retro-terminal"] .bg-\[\#10131a\] { background-color: var(--tv-bg-sidebar) !important; }
+[data-theme="retro-terminal"] .bg-\[\#11141c\] { background-color: var(--tv-bg-header) !important; }
+[data-theme="retro-terminal"] .bg-\[\#13161f\],
+[data-theme="retro-terminal"] .bg-\[\#151924\],
+[data-theme="retro-terminal"] .bg-\[\#161923\] { background-color: var(--tv-bg-surface) !important; }
+[data-theme="retro-terminal"] .bg-\[\#0b0d13\] { background-color: var(--tv-bg-dock) !important; }
+[data-theme="retro-terminal"] .rounded-2xl,
+[data-theme="retro-terminal"] .rounded-xl,
+[data-theme="retro-terminal"] .rounded-lg {
+  border-radius: 2px !important;
+}
+[data-theme="retro-terminal"] .border-white\/10,
+[data-theme="retro-terminal"] .border-white\/\[0\.07\],
+[data-theme="retro-terminal"] .border-white\/\[0\.06\],
+[data-theme="retro-terminal"] .border-white\/\[0\.08\] {
+  border-color: var(--tv-border) !important;
+}
+[data-theme="retro-terminal"] .bg-indigo-500 {
+  background-color: #059669 !important;
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.35), inset -1px -1px 0 rgba(0, 0, 0, 0.55);
+}
+[data-theme="retro-terminal"] .text-indigo-400,
+[data-theme="retro-terminal"] .text-indigo-300 {
+  color: #34d399 !important;
+}
+
+/* ==========================================================================
+   THEME 3: SCI-FI HOLOGRAMM (Starship HUD)
+   ========================================================================== */
+[data-theme="scifi-hud"] {
+  --tv-bg-app: #040914;
+  --tv-bg-rail: #02060f;
+  --tv-bg-sidebar: #061021;
+  --tv-bg-header: #071429;
+  --tv-bg-surface: #08172e;
+  --tv-bg-dock: #030916;
+  --tv-border: rgba(34, 211, 238, 0.32);
+  --tv-accent: #06b6d4;
+  --tv-accent-soft: rgba(6, 182, 212, 0.2);
+  --tv-text: #e0f2fe;
+  --tv-font: "Segoe UI", "Orbitron", system-ui, sans-serif;
+}
+
+[data-theme="scifi-hud"] .bg-\[\#0d0f14\] {
+  background-color: var(--tv-bg-app) !important;
+  background-image: radial-gradient(circle at 20% 0%, rgba(6, 182, 212, 0.08), transparent 45%);
+}
+[data-theme="scifi-hud"] .bg-\[\#0a0c10\] { background-color: var(--tv-bg-rail) !important; }
+[data-theme="scifi-hud"] .bg-\[\#10131b\],
+[data-theme="scifi-hud"] .bg-\[\#10131a\] { background-color: var(--tv-bg-sidebar) !important; }
+[data-theme="scifi-hud"] .bg-\[\#11141c\] {
+  background-color: var(--tv-bg-header) !important;
+  box-shadow: 0 1px 14px rgba(6, 182, 212, 0.14);
+}
+[data-theme="scifi-hud"] .bg-\[\#13161f\],
+[data-theme="scifi-hud"] .bg-\[\#151924\],
+[data-theme="scifi-hud"] .bg-\[\#161923\] {
+  background-color: var(--tv-bg-surface) !important;
+  box-shadow: 0 0 18px rgba(6, 182, 212, 0.08);
+}
+[data-theme="scifi-hud"] .bg-\[\#0b0d13\] { background-color: var(--tv-bg-dock) !important; }
+[data-theme="scifi-hud"] .border-white\/10,
+[data-theme="scifi-hud"] .border-white\/\[0\.07\],
+[data-theme="scifi-hud"] .border-white\/\[0\.06\],
+[data-theme="scifi-hud"] .border-white\/\[0\.08\] {
+  border-color: var(--tv-border) !important;
+}
+[data-theme="scifi-hud"] .rounded-2xl {
+  border-radius: 6px !important;
+  clip-path: polygon(0 8px, 8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
+}
+[data-theme="scifi-hud"] .bg-indigo-500 {
+  background-color: #0891b2 !important;
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.35);
+}
+[data-theme="scifi-hud"] .text-indigo-400,
+[data-theme="scifi-hud"] .text-indigo-300 {
+  color: #22d3ee !important;
+}
+
+/* ==========================================================================
+   THEME 4: FANTASY TAVERNE (Warm Dark Wood, Gold & Parchment)
+   ========================================================================== */
+[data-theme="fantasy-tavern"] {
+  --tv-bg-app: #17110c;
+  --tv-bg-rail: #100b08;
+  --tv-bg-sidebar: #1d150f;
+  --tv-bg-header: #231912;
+  --tv-bg-surface: #261b13;
+  --tv-bg-dock: #140e0a;
+  --tv-border: rgba(217, 169, 95, 0.28);
+  --tv-accent: #d97706;
+  --tv-accent-soft: rgba(217, 119, 6, 0.2);
+  --tv-text: #f6ead7;
+  --tv-font: "Georgia", "Palatino Linotype", "Segoe UI", serif;
+}
+
+[data-theme="fantasy-tavern"] h1,
+[data-theme="fantasy-tavern"] h2,
+[data-theme="fantasy-tavern"] h3 {
+  font-family: "Georgia", "Palatino Linotype", serif;
+  color: #fde68a !important;
+}
+[data-theme="fantasy-tavern"] .bg-\[\#0d0f14\] {
+  background-color: var(--tv-bg-app) !important;
+  background-image: radial-gradient(circle at 50% 0%, rgba(217, 119, 6, 0.08), transparent 55%);
+}
+[data-theme="fantasy-tavern"] .bg-\[\#0a0c10\] { background-color: var(--tv-bg-rail) !important; }
+[data-theme="fantasy-tavern"] .bg-\[\#10131b\],
+[data-theme="fantasy-tavern"] .bg-\[\#10131a\] { background-color: var(--tv-bg-sidebar) !important; }
+[data-theme="fantasy-tavern"] .bg-\[\#11141c\] { background-color: var(--tv-bg-header) !important; }
+[data-theme="fantasy-tavern"] .bg-\[\#13161f\],
+[data-theme="fantasy-tavern"] .bg-\[\#151924\],
+[data-theme="fantasy-tavern"] .bg-\[\#161923\] { background-color: var(--tv-bg-surface) !important; }
+[data-theme="fantasy-tavern"] .bg-\[\#0b0d13\] { background-color: var(--tv-bg-dock) !important; }
+[data-theme="fantasy-tavern"] .border-white\/10,
+[data-theme="fantasy-tavern"] .border-white\/\[0\.07\],
+[data-theme="fantasy-tavern"] .border-white\/\[0\.06\],
+[data-theme="fantasy-tavern"] .border-white\/\[0\.08\] {
+  border-color: var(--tv-border) !important;
+}
+[data-theme="fantasy-tavern"] .bg-indigo-500 {
+  background-color: #b45309 !important;
+  box-shadow: 0 2px 10px rgba(217, 119, 6, 0.3);
+}
+[data-theme="fantasy-tavern"] .text-indigo-400,
+[data-theme="fantasy-tavern"] .text-indigo-300 {
+  color: #fbbf24 !important;
+}
+
 @layer base {
   * {
     box-sizing: border-box;
@@ -12,7 +183,9 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: var(--tv-font);
+    background-color: var(--tv-bg-app);
+    color: var(--tv-text);
   }
 
   ::-webkit-scrollbar {
@@ -25,16 +198,16 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.14);
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.25);
   }
 }
 
-/* Custom slim range slider for 0-200% volume */
+/* Custom slim range slider */
 input[type="range"].tv-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -54,13 +227,12 @@ input[type="range"].tv-slider::-webkit-slider-thumb {
   width: 12px;
   height: 12px;
   border-radius: 9999px;
-  background: #818cf8;
+  background: var(--tv-accent, #818cf8);
   margin-top: -4px;
-  border: 1.5px solid #0d0f14;
+  border: 1.5px solid var(--tv-bg-app, #0d0f14);
   transition: transform 0.1s ease, background-color 0.1s ease;
 }
 
 input[type="range"].tv-slider::-webkit-slider-thumb:hover {
   transform: scale(1.15);
-  background: #a5b4fc;
 }

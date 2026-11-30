@@ -182,7 +182,11 @@ function enforceOpusStudioSdp(lines: string[]): string[] {
 /**
  * Full SDP transformer passed to PeerJS `sdpTransform` for both offers and answers.
  */
-export function mungeSdp(sdp: string, kind: MediaCallKind): string {
+export function mungeSdp(
+  sdp: string,
+  kind: MediaCallKind,
+  customVideoMaxBps?: number
+): string {
   const lineEnding = sdp.includes("\r\n") ? "\r\n" : "\n";
   let lines = sdp.split(/\r?\n/);
 
@@ -192,9 +196,17 @@ export function mungeSdp(sdp: string, kind: MediaCallKind): string {
   if (kind === "audio") {
     lines = applySectionBandwidth(lines, "audio", BITRATE_LIMITS.AUDIO_OPUS_BPS);
   } else if (kind === "webcam") {
-    lines = applySectionBandwidth(lines, "video", BITRATE_LIMITS.WEBCAM_MAX_BPS);
+    lines = applySectionBandwidth(
+      lines,
+      "video",
+      customVideoMaxBps ?? BITRATE_LIMITS.WEBCAM_MAX_BPS
+    );
   } else if (kind === "screen") {
-    lines = applySectionBandwidth(lines, "video", BITRATE_LIMITS.SCREEN_MAX_BPS);
+    lines = applySectionBandwidth(
+      lines,
+      "video",
+      customVideoMaxBps ?? BITRATE_LIMITS.SCREEN_MAX_BPS
+    );
   }
 
   return lines.join(lineEnding);
@@ -206,7 +218,8 @@ export function mungeSdp(sdp: string, kind: MediaCallKind): string {
  */
 export async function applySenderParameters(
   pc: RTCPeerConnection | undefined,
-  kind: MediaCallKind
+  kind: MediaCallKind,
+  customVideoMaxBps?: number
 ): Promise<void> {
   if (!pc) return;
 
@@ -227,7 +240,8 @@ export async function applySenderParameters(
         params.encodings[0].networkPriority = "high";
       } else if (track.kind === "video") {
         const maxVideoBps =
-          kind === "screen" ? BITRATE_LIMITS.SCREEN_MAX_BPS : BITRATE_LIMITS.WEBCAM_MAX_BPS;
+          customVideoMaxBps ??
+          (kind === "screen" ? BITRATE_LIMITS.SCREEN_MAX_BPS : BITRATE_LIMITS.WEBCAM_MAX_BPS);
         params.encodings[0].maxBitrate = maxVideoBps;
         params.degradationPreference =
           kind === "screen" ? "maintain-resolution" : "balanced";

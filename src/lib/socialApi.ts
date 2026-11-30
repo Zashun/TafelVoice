@@ -245,6 +245,40 @@ export async function leaveGroup(groupId: string, myUserId: string): Promise<voi
   if (error) throw new Error(error.message);
 }
 
+export async function updateOwnAvatar(
+  userId: string,
+  avatarUrl: string | null
+): Promise<Profile> {
+  const { data, error } = await supabase
+    .from("profiles")
+    .update({ avatar_url: avatarUrl })
+    .eq("id", userId)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data as Profile;
+}
+
+export async function updateGroupCustomization(
+  groupId: string,
+  patch: {
+    name?: string;
+    voice_channel_name?: string;
+    avatar_url?: string | null;
+    description?: string | null;
+    accent_color?: string | null;
+  }
+): Promise<Group> {
+  const { data, error } = await supabase
+    .from("groups")
+    .update(patch)
+    .eq("id", groupId)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data as Group;
+}
+
 async function attachSenders(messages: ChatMessage[]): Promise<ChatMessage[]> {
   if (messages.length === 0) return [];
   const senderIds = Array.from(new Set(messages.map((m) => m.sender_id)));

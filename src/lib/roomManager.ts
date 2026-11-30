@@ -6,7 +6,10 @@ import {
   ParticipantState,
   RoomStatus,
   RosterEntry,
+  ScreenShareConfig,
+  VIDEO_QUALITY_PRESETS,
   VideoQualityPreset,
+  WebcamBackgroundSettings,
   createEmptyStats,
 } from "../types/rtc";
 import {
@@ -18,6 +21,8 @@ import {
   captureWebcam,
   getSharedAudioContext,
 } from "./audioEngine";
+import { WebcamBackgroundProcessor } from "./backgroundProcessor";
+import { soundManager } from "./soundManager";
 import {
   RTC_CONFIG,
   StatsAccumulator,
@@ -37,6 +42,7 @@ type SnapshotListener = (snapshot: RoomSnapshot) => void;
 
 interface RemotePeerRecord {
   peerId: string;
+  userId?: string;
   displayName: string;
   isHost: boolean;
   isMuted: boolean;
@@ -121,6 +127,7 @@ export class TafelRoomManager {
     message: "Bereit zum Verbinden",
   };
 
+  private selfUserId = "";
   private displayName = "Gast";
   private isMuted = false;
   private isDeafened = false;
@@ -137,11 +144,21 @@ export class TafelRoomManager {
   };
   private voiceGateThresholdDb = -60;
   private webcamQuality: VideoQualityPreset = "1080p30";
-  private screenQuality: VideoQualityPreset = "1080p60";
+  private screenConfig: ScreenShareConfig = {
+    resolution: "source",
+    fps: 60,
+    bitrateMbps: 10,
+  };
+  private webcamBackground: WebcamBackgroundSettings = {
+    mode: "off",
+    customImageDataUrl: null,
+  };
 
   private rawLocalAudioStream: MediaStream | null = null;
   private voiceGate: VoiceGatePipeline | null = null;
   private localAudioStream: MediaStream | null = null;
+  private rawLocalWebcamStream: MediaStream | null = null;
+  private bgProcessor: WebcamBackgroundProcessor | null = null;
   private localWebcamStream: MediaStream | null = null;
   private localScreenStream: MediaStream | null = null;
   private localLevelMeter: AudioLevelMeter | null = null;
@@ -174,6 +191,7 @@ export class TafelRoomManager {
     if (this.status.selfPeerId) {
       participants.push({
         peerId: this.status.selfPeerId,
+        userId: this.selfUserId || undefined,
         displayName: this.displayName,
         isSelf: true,
         isHost: this.status.isHost,
@@ -192,7 +210,9 @@ export class TafelRoomManager {
           pingMs: 0,
           connectionType: "lan",
           audioBitrateKbps: this.isMuted ? 0 : 256,
-          videoBitrateKbps: 0,
+          videoBitrateKbps: this.localWebcamStream
+            ? Math.round(VIDEO_QUALITY_PRESETS[this.webcamQuality].bitrateBps / 1000)
+            : 0,
           packetLossPct: 0,
           opusStereo: true,
         },
@@ -202,6 +222,7 @@ export class TafelRoomManager {
     for (const r of this.remotes.values()) {
       participants.push({
         peerId: r.peerId,
+        userId: r.userId,
         displayName: r.displayName,
         isSelf: false,
         isHost: r.isHost,
@@ -262,6 +283,7 @@ export class TafelRoomManager {
   private getSelfRosterEntry(): RosterEntry {
     return {
       peerId: this.status.selfPeerId || "",
+      userId: this.selfUserId || undefined,
       displayName: this.displayName,
       isHost: this.status.isHost,
       isMuted: this.isMuted,
@@ -279,6 +301,7 @@ export class TafelRoomManager {
     for (const r of this.remotes.values()) {
       list.push({
         peerId: r.peerId,
+        userId: r.userId,
         displayName: r.displayName,
         isHost: r.isHost,
         isMuted: r.isMuted,
@@ -295,12 +318,14 @@ export class TafelRoomManager {
     displayName: string,
     password: string,
     options?: {
+      userId?: string;
       micId?: string;
       camId?: string;
       audioProcessing?: AudioProcessingSettings;
       voiceGateThresholdDb?: number;
       webcamQuality?: VideoQualityPreset;
-      screenQuality?: VideoQualityPreset;
+      screenConfig?: ScreenShareConfig;
+      webcamBackground?: WebcamBackgroundSettings;
       startMuted?: boolean;
     }
   ): Promise<void> {
@@ -332,6 +357,7 @@ export class TafelRoomManager {
     this.roomAuthToken = authToken;
     this.authorizedPeerIds.clear();
 
+    this.selfUserId = options?.userId || "";
     this.displayName = cleanName;
     this.isMuted = Boolean(options?.startMuted);
     this.isDeafened = false;
@@ -342,7 +368,8 @@ export class TafelRoomManager {
       this.voiceGateThresholdDb = options.voiceGateThresholdDb;
     }
     if (options?.webcamQuality) this.webcamQuality = options.webcamQuality;
-    if (options?.screenQuality) this.screenQuality = options.screenQuality;
+    if (options?.screenConfig) this.screenConfig = { ...options.screenConfig };
+    if (options?.webcamBackground) this.webcamBackground = { ...options.webcamBackground };
 
     this.status = {
       phase: "connecting",
@@ -616,11 +643,20 @@ export class TafelRoomManager {
     });
   }
 
+  private getWebcamMaxBps(): number {
+    return VIDEO_QUALITY_PRESETS[this.webcamQuality].bitrateBps;
+  }
+
+  private getScreenMaxBps(): number {
+    return this.screenConfig.bitrateMbps * 1_000_000;
+  }
+
   private ensureRemoteRecord(entry: RosterEntry): RemotePeerRecord {
     let record = this.remotes.get(entry.peerId);
     if (!record) {
       record = {
         peerId: entry.peerId,
+        userId: entry.userId,
         displayName: entry.displayName || "Teilnehmer",
         isHost: entry.isHost,
         isMuted: entry.isMuted,
@@ -645,7 +681,13 @@ export class TafelRoomManager {
         stats: createEmptyStats(),
       };
       this.remotes.set(entry.peerId, record);
+      if (this.status.phase === "connected") {
+        soundManager.playUserJoined();
+      }
     } else {
+      if (entry.userId && !record.userId) {
+        record.userId = entry.userId;
+      }
       if (entry.displayName && entry.displayName !== "Teilnehmer" && entry.displayName !== "Raum-Host") {
         record.displayName = entry.displayName;
       }
@@ -893,9 +935,10 @@ export class TafelRoomManager {
     if (!this.peer || this.peer.destroyed) return;
 
     if (this.localWebcamStream && !record.outgoingWebcamCall) {
+      const camBps = this.getWebcamMaxBps();
       const call = this.peer.call(record.peerId, this.localWebcamStream, {
         metadata: { kind: "webcam" as MediaCallKind },
-        sdpTransform: (sdp: string) => mungeSdp(sdp, "webcam"),
+        sdpTransform: (sdp: string) => mungeSdp(sdp, "webcam", camBps),
       });
       if (call) {
         this.attachMediaCallHandlers(record, call, "webcam", "outgoing");
@@ -903,9 +946,10 @@ export class TafelRoomManager {
     }
 
     if (this.localScreenStream && !record.outgoingScreenCall) {
+      const scrBps = this.getScreenMaxBps();
       const call = this.peer.call(record.peerId, this.localScreenStream, {
         metadata: { kind: "screen" as MediaCallKind },
-        sdpTransform: (sdp: string) => mungeSdp(sdp, "screen"),
+        sdpTransform: (sdp: string) => mungeSdp(sdp, "screen", scrBps),
       });
       if (call) {
         this.attachMediaCallHandlers(record, call, "screen", "outgoing");
@@ -977,7 +1021,13 @@ export class TafelRoomManager {
     }
 
     const enforceParams = () => {
-      applySenderParameters(call.peerConnection, kind);
+      const targetBps =
+        kind === "webcam"
+          ? this.getWebcamMaxBps()
+          : kind === "screen"
+            ? this.getScreenMaxBps()
+            : undefined;
+      applySenderParameters(call.peerConnection, kind, targetBps);
     };
 
     // Enforce encoder bitrates once peerConnection is available and when connected
@@ -1262,6 +1312,7 @@ export class TafelRoomManager {
     this.localAudioStream?.getAudioTracks().forEach((t) => {
       t.enabled = !this.isMuted;
     });
+    soundManager.playMuteToggle(this.isMuted);
     this.broadcastStateUpdate();
     this.emit();
     return this.isMuted;
@@ -1280,24 +1331,67 @@ export class TafelRoomManager {
     return this.isDeafened;
   }
 
+  private async hotSwapWebcamTrack(newTrack: MediaStreamTrack | undefined): Promise<void> {
+    if (!newTrack) return;
+    const camBps = this.getWebcamMaxBps();
+    for (const r of this.remotes.values()) {
+      const pc = r.outgoingWebcamCall?.peerConnection;
+      const sender = pc?.getSenders().find((s) => s.track?.kind === "video");
+      if (sender) {
+        await sender.replaceTrack(newTrack);
+        await applySenderParameters(pc, "webcam", camBps);
+      }
+    }
+  }
+
+  async updateWebcamBackground(bg: WebcamBackgroundSettings): Promise<void> {
+    const prevMode = this.webcamBackground.mode;
+    this.webcamBackground = { ...bg };
+
+    if (!this.rawLocalWebcamStream) return;
+
+    if (bg.mode === "off") {
+      if (this.bgProcessor) {
+        this.bgProcessor.dispose();
+        this.bgProcessor = null;
+      }
+      this.localWebcamStream = this.rawLocalWebcamStream;
+      await this.hotSwapWebcamTrack(this.localWebcamStream.getVideoTracks()[0]);
+      this.emit();
+      return;
+    }
+
+    if (this.bgProcessor && prevMode !== "off") {
+      this.bgProcessor.updateSettings(bg);
+      return;
+    }
+
+    const fps = VIDEO_QUALITY_PRESETS[this.webcamQuality].fps;
+    this.bgProcessor?.dispose();
+    this.bgProcessor = new WebcamBackgroundProcessor(this.rawLocalWebcamStream, bg, fps);
+    this.localWebcamStream = this.bgProcessor.outputStream;
+    await this.hotSwapWebcamTrack(this.localWebcamStream.getVideoTracks()[0]);
+    this.emit();
+  }
+
   /**
-   * Applies camera device, resolution (720p/1080p) and FPS (30/60) to the active webcam stream.
-   * Uses `track.applyConstraints()` in-place when keeping the same camera, and falls back to
-   * clean re-capture + `sender.replaceTrack()` if hardware requires a new capture session.
+   * Applies camera device, resolution (720p/1080p), FPS (30/60) and adaptive bitrate
+   * to the active webcam stream.
    */
   async updateWebcamSettings(deviceId: string, preset: VideoQualityPreset): Promise<void> {
     const deviceChanged = deviceId !== this.selectedCamId;
     this.selectedCamId = deviceId;
     this.webcamQuality = preset;
 
-    if (!this.localWebcamStream) return;
+    if (!this.rawLocalWebcamStream) return;
 
-    const existingTrack = this.localWebcamStream.getVideoTracks()[0];
-    if (!deviceChanged && existingTrack) {
-      const applied = await applyWebcamConstraints(existingTrack, preset);
+    const existingRawTrack = this.rawLocalWebcamStream.getVideoTracks()[0];
+    if (!deviceChanged && existingRawTrack) {
+      const applied = await applyWebcamConstraints(existingRawTrack, preset);
       if (applied) {
+        const camBps = this.getWebcamMaxBps();
         for (const r of this.remotes.values()) {
-          await applySenderParameters(r.outgoingWebcamCall?.peerConnection, "webcam");
+          await applySenderParameters(r.outgoingWebcamCall?.peerConnection, "webcam", camBps);
         }
         this.emit();
         return;
@@ -1305,41 +1399,52 @@ export class TafelRoomManager {
     }
 
     // Re-capture cleanly & hot-swap on all WebRTC video senders
-    await this.startWebcam(deviceId, preset);
+    await this.startWebcam(deviceId, preset, this.webcamBackground);
   }
 
-  async startWebcam(deviceId?: string, preset?: VideoQualityPreset): Promise<void> {
+  async startWebcam(
+    deviceId?: string,
+    preset?: VideoQualityPreset,
+    background?: WebcamBackgroundSettings
+  ): Promise<void> {
     if (deviceId) this.selectedCamId = deviceId;
     if (preset) this.webcamQuality = preset;
+    if (background) this.webcamBackground = { ...background };
 
-    const stream = await captureWebcam(this.selectedCamId, this.webcamQuality);
-    const newTrack = stream.getVideoTracks()[0];
+    const rawStream = await captureWebcam(this.selectedCamId, this.webcamQuality);
+    const oldRawStream = this.rawLocalWebcamStream;
+    const oldProcessor = this.bgProcessor;
+    const hadWebcam = Boolean(this.localWebcamStream);
 
-    if (this.localWebcamStream) {
-      // Hot-swap webcam track on active calls
-      const oldStream = this.localWebcamStream;
-      this.localWebcamStream = stream;
-      if (newTrack) {
-        for (const r of this.remotes.values()) {
-          const pc = r.outgoingWebcamCall?.peerConnection;
-          const sender = pc?.getSenders().find((s) => s.track?.kind === "video");
-          if (sender) {
-            await sender.replaceTrack(newTrack);
-            await applySenderParameters(pc, "webcam");
-          }
-        }
-      }
-      oldStream.getTracks().forEach((t) => t.stop());
+    this.rawLocalWebcamStream = rawStream;
+
+    let finalStream = rawStream;
+    if (this.webcamBackground.mode !== "off") {
+      const fps = VIDEO_QUALITY_PRESETS[this.webcamQuality].fps;
+      this.bgProcessor = new WebcamBackgroundProcessor(rawStream, this.webcamBackground, fps);
+      finalStream = this.bgProcessor.outputStream;
     } else {
-      this.localWebcamStream = stream;
+      this.bgProcessor = null;
+    }
+
+    const newTrack = finalStream.getVideoTracks()[0];
+
+    if (hadWebcam) {
+      this.localWebcamStream = finalStream;
+      await this.hotSwapWebcamTrack(newTrack);
+      oldProcessor?.dispose();
+      oldRawStream?.getTracks().forEach((t) => t.stop());
+    } else {
+      this.localWebcamStream = finalStream;
       for (const r of this.remotes.values()) {
         this.pushActiveVideoStreamsTo(r);
       }
     }
 
-    if (newTrack) {
-      newTrack.addEventListener("ended", () => {
-        if (this.localWebcamStream === stream) {
+    const rawTrack = rawStream.getVideoTracks()[0];
+    if (rawTrack) {
+      rawTrack.addEventListener("ended", () => {
+        if (this.rawLocalWebcamStream === rawStream) {
           this.stopWebcam();
         }
       });
@@ -1350,8 +1455,12 @@ export class TafelRoomManager {
   }
 
   stopWebcam(): void {
-    if (!this.localWebcamStream) return;
-    this.localWebcamStream.getTracks().forEach((t) => t.stop());
+    if (!this.localWebcamStream && !this.rawLocalWebcamStream) return;
+    this.bgProcessor?.dispose();
+    this.bgProcessor = null;
+    this.rawLocalWebcamStream?.getTracks().forEach((t) => t.stop());
+    this.rawLocalWebcamStream = null;
+    this.localWebcamStream?.getTracks().forEach((t) => t.stop());
     this.localWebcamStream = null;
 
     for (const r of this.remotes.values()) {
@@ -1370,10 +1479,10 @@ export class TafelRoomManager {
     this.emit();
   }
 
-  async startScreenShare(preset?: VideoQualityPreset): Promise<void> {
-    if (preset) this.screenQuality = preset;
+  async startScreenShare(config?: ScreenShareConfig): Promise<void> {
+    if (config) this.screenConfig = { ...config };
 
-    const stream = await captureScreen(this.screenQuality);
+    const stream = await captureScreen(this.screenConfig);
 
     if (this.localScreenStream) {
       this.stopScreenShare();
@@ -1531,6 +1640,12 @@ export class TafelRoomManager {
 
     this.localAudioStream?.getTracks().forEach((t) => t.stop());
     this.localAudioStream = null;
+
+    this.bgProcessor?.dispose();
+    this.bgProcessor = null;
+
+    this.rawLocalWebcamStream?.getTracks().forEach((t) => t.stop());
+    this.rawLocalWebcamStream = null;
 
     this.localWebcamStream?.getTracks().forEach((t) => t.stop());
     this.localWebcamStream = null;

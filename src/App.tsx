@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { RealtimeChannel, Session } from "@supabase/supabase-js";
@@ -13,6 +14,7 @@ import {
   LogOut,
   Mic,
   MicOff,
+  Palette,
   Phone,
   PhoneOff,
   Plus,
@@ -23,21 +25,20 @@ import {
   Volume2,
 } from "lucide-react";
 import { AuthView } from "./components/AuthView";
+import { Avatar } from "./components/Avatar";
 import { CallOverlayModal } from "./components/CallOverlayModal";
 import { ChatPanel } from "./components/ChatPanel";
 import { FriendsDashboard } from "./components/FriendsDashboard";
 import { GroupModal } from "./components/GroupModal";
+import { GroupSettingsModal } from "./components/GroupSettingsModal";
 import { ParticipantAudioElement } from "./components/ParticipantAudioElement";
+import { ScreenshareSetupModal } from "./components/ScreenshareSetupModal";
 import { SettingsModal } from "./components/SettingsModal";
-import { UpdateBanner } from "./components/UpdateBanner";
+import { UpdateModal } from "./components/UpdateModal";
 import { VoiceStageView } from "./components/VoiceStageView";
-import {
-  playCallChime,
-  startIncomingRing,
-  startOutgoingRing,
-  stopRing,
-} from "./lib/ringtone";
+import { ObsBridge, ObsServerInfo } from "./lib/obsBridge";
 import { RoomSnapshot, TafelRoomManager } from "./lib/roomManager";
+import { soundManager } from "./lib/soundManager";
 import {
   acceptFriendRequest,
   createGroup,
@@ -55,7 +56,14 @@ import {
   sendGroupMessage,
 } from "./lib/socialApi";
 import { supabase } from "./lib/supabase";
-import { AudioProcessingSettings, VideoQualityPreset } from "./types/rtc";
+import {
+  AppTheme,
+  AudioProcessingSettings,
+  ScreenShareConfig,
+  SoundSettings,
+  VideoQualityPreset,
+  WebcamBackgroundSettings,
+} from "./types/rtc";
 import {
   ActiveCallMeta,
   CallSignalPayload,
@@ -68,7 +76,6 @@ import {
   Profile,
   UserPresence,
   formatHandle,
-  getInitials,
 } from "./types/social";
 
 const STORAGE_KEY = "tafelvoice:prefs:v2";
@@ -79,8 +86,11 @@ interface SavedPrefs {
   camId: string;
   audioProcessing: AudioProcessingSettings;
   voiceGateThresholdDb: number;
+  soundSettings: SoundSettings;
   webcamQuality: VideoQualityPreset;
-  screenQuality: VideoQualityPreset;
+  screenConfig: ScreenShareConfig;
+  webcamBackground: WebcamBackgroundSettings;
+  theme: AppTheme;
 }
 
 function loadPrefs(): SavedPrefs {
@@ -94,8 +104,23 @@ function loadPrefs(): SavedPrefs {
       autoGainControl: false,
     },
     voiceGateThresholdDb: -60,
+    soundSettings: {
+      masterVolume: 70,
+      ringtoneEnabled: true,
+      messageSoundEnabled: true,
+      callSoundsEnabled: true,
+    },
     webcamQuality: "1080p30",
-    screenQuality: "1080p60",
+    screenConfig: {
+      resolution: "source",
+      fps: 60,
+      bitrateMbps: 10,
+    },
+    webcamBackground: {
+      mode: "off",
+      customImageDataUrl: null,
+    },
+    theme: "modern-dark",
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -107,6 +132,18 @@ function loadPrefs(): SavedPrefs {
       audioProcessing: {
         ...defaults.audioProcessing,
         ...(parsed.audioProcessing || {}),
+      },
+      soundSettings: {
+        ...defaults.soundSettings,
+        ...(parsed.soundSettings || {}),
+      },
+      screenConfig: {
+        ...defaults.screenConfig,
+        ...(parsed.screenConfig || {}),
+      },
+      webcamBackground: {
+        ...defaults.webcamBackground,
+        ...(parsed.webcamBackground || {}),
       },
     };
   } catch {
@@ -147,13 +184,33 @@ export function App() {
   const [groupMembers, setGroupMembers] = useState<GroupMember[]>([]);
   const [presenceMap, setPresenceMap] = useState<Map<string, UserPresence>>(new Map());
   const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<Group | null>(null);
+  const [screenshareModalOpen, setScreenshareModalOpen] = useState(false);
   const [copiedHandle, setCopiedHandle] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Unread message badges
+  const [unreadDmCounts, setUnreadDmCounts] = useState<Record<string, number>>({});
+  const [unreadGroupCounts, setUnreadGroupCounts] = useState<Record<string, number>>({});
+
+  // OBS local server info
+  const [obsServerInfo, setObsServerInfo] = useState<ObsServerInfo>({
+    running: false,
+    port: 47821,
+    baseUrl: "http://127.0.0.1:47821",
+  });
 
   // Navigation state
   const [activeNav, setActiveNav] = useState<"dm" | string>("dm"); // "dm" or group.id
   const [selectedDmFriendId, setSelectedDmFriendId] = useState<string | null>(null);
   const [mainView, setMainView] = useState<"friends" | "chat" | "voice">("friends");
+
+  const activeNavRef = useRef(activeNav);
+  activeNavRef.current = activeNav;
+  const selectedDmFriendIdRef = useRef(selectedDmFriendId);
+  selectedDmFriendIdRef.current = selectedDmFriendId;
+  const mainViewRef = useRef(mainView);
+  mainViewRef.current = mainView;
 
   // Chat messages
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -187,7 +244,7 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.2.0");
+  const [appVersion, setAppVersion] = useState("1.3.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -198,6 +255,37 @@ export function App() {
 
   const isTauriRuntime =
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  // Apply active CSS theme live
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", prefs.theme);
+  }, [prefs.theme]);
+
+  // Configure SoundManager (master volume, toggles, output sink)
+  useEffect(() => {
+    soundManager.configure(prefs.soundSettings, prefs.outputId);
+  }, [prefs.soundSettings, prefs.outputId]);
+
+  // Start local OBS WebRTC bridge when running in Tauri desktop app
+  useEffect(() => {
+    if (!isTauriRuntime) return;
+    let bridge: ObsBridge | null = null;
+    let cancelled = false;
+    invoke<ObsServerInfo>("get_obs_server_info")
+      .then((info) => {
+        if (cancelled) return;
+        setObsServerInfo(info);
+        if (info.running) {
+          bridge = new ObsBridge(info.baseUrl, manager);
+          bridge.start();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      bridge?.stop();
+    };
+  }, [isTauriRuntime, manager]);
 
   // Persist local audio/video prefs
   useEffect(() => {
@@ -213,7 +301,7 @@ export function App() {
     const unsubscribe = manager.subscribe(setSnapshot);
     return () => {
       unsubscribe();
-      stopRing();
+      soundManager.stopRing();
       manager.leaveRoom();
     };
   }, [manager]);
@@ -322,6 +410,10 @@ export function App() {
       .then((v) => setAppVersion(v))
       .catch(() => {});
     checkForUpdates(true);
+    const interval = window.setInterval(() => {
+      checkForUpdates(true);
+    }, 30 * 60 * 1000);
+    return () => window.clearInterval(interval);
   }, [isTauriRuntime, checkForUpdates]);
 
   // Supabase Auth Session bootstrap
@@ -340,7 +432,7 @@ export function App() {
         setGroups([]);
         setActiveCall(null);
         manager.leaveRoom();
-        stopRing();
+        soundManager.stopRing();
       }
     });
     return () => {
@@ -541,19 +633,25 @@ export function App() {
       setFocusedTileId(null);
       setActiveCall(meta);
       setMainView("voice");
-      playCallChime("join");
+      soundManager.playCallJoin();
       await manager.joinRoom(meta.roomName, formatHandle(profile), meta.roomSecret, {
+        userId: profile.id,
         micId: currentPrefs.micId,
         camId: currentPrefs.camId,
         audioProcessing: currentPrefs.audioProcessing,
         voiceGateThresholdDb: currentPrefs.voiceGateThresholdDb,
         webcamQuality: currentPrefs.webcamQuality,
-        screenQuality: currentPrefs.screenQuality,
+        screenConfig: currentPrefs.screenConfig,
+        webcamBackground: currentPrefs.webcamBackground,
         startMuted: Boolean(options?.startMuted),
       });
       if (options?.startWithWebcam) {
         try {
-          await manager.startWebcam(currentPrefs.camId, currentPrefs.webcamQuality);
+          await manager.startWebcam(
+            currentPrefs.camId,
+            currentPrefs.webcamQuality,
+            currentPrefs.webcamBackground
+          );
           refreshDevices();
         } catch (err) {
           setMediaNotice(
@@ -566,7 +664,7 @@ export function App() {
   );
 
   const handleLeaveCall = useCallback(() => {
-    playCallChime("leave");
+    soundManager.playCallLeave();
     setFocusedTileId(null);
     setMediaNotice(null);
     setActiveCall(null);
@@ -607,6 +705,7 @@ export function App() {
             username: profile.username,
             tag: profile.tag,
             avatarColor: profile.avatar_color,
+            avatarUrl: profile.avatar_url || null,
             status: activeCall ? "in-call" : "online",
             activeVoiceChannelId: activeCall?.channelId || null,
             activeVoiceChannelLabel: activeCall?.title || null,
@@ -621,13 +720,13 @@ export function App() {
         const invite = payload as CallSignalPayload;
         if (!invite || invite.toUserId !== profile.id) return;
         setIncomingCall(invite);
-        startIncomingRing();
+        soundManager.startIncomingRing();
       })
       .on("broadcast", { event: "call-accepted" }, ({ payload }) => {
         const { callId } = payload as { callId?: string };
         const currentOut = outgoingCallRef.current;
         if (currentOut && currentOut.payload.callId === callId) {
-          stopRing();
+          soundManager.stopRing();
           setOutgoingCall(null);
           enterVoiceRoom(
             {
@@ -679,7 +778,7 @@ export function App() {
         const { callId } = payload as { callId?: string };
         const currentOut = outgoingCallRef.current;
         if (currentOut && currentOut.payload.callId === callId) {
-          stopRing();
+          soundManager.stopRing();
           setOutgoingCall(null);
           setCallToast(`${formatHandle(currentOut.target)} hat den Anruf abgelehnt.`);
           window.setTimeout(() => setCallToast(null), 4000);
@@ -688,7 +787,7 @@ export function App() {
       .on("broadcast", { event: "call-cancelled" }, ({ payload }) => {
         const { callId } = payload as { callId?: string };
         if (incomingCallRef.current?.callId === callId) {
-          stopRing();
+          soundManager.stopRing();
           setIncomingCall(null);
         }
       })
@@ -714,8 +813,44 @@ export function App() {
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
-        () => {
+        (payload) => {
           reloadMessages();
+          const row = payload.new as {
+            sender_id?: string;
+            recipient_id?: string | null;
+            group_id?: string | null;
+          };
+          if (!row || !row.sender_id || row.sender_id === profile.id) return;
+
+          const winFocused = typeof document !== "undefined" ? document.hasFocus() : true;
+
+          if (row.recipient_id === profile.id && !row.group_id) {
+            const viewingThisDm =
+              activeNavRef.current === "dm" &&
+              mainViewRef.current === "chat" &&
+              selectedDmFriendIdRef.current === row.sender_id;
+            if (!viewingThisDm) {
+              setUnreadDmCounts((prev) => ({
+                ...prev,
+                [row.sender_id!]: (prev[row.sender_id!] || 0) + 1,
+              }));
+            }
+            if (!viewingThisDm || !winFocused) {
+              soundManager.playMessageReceived();
+            }
+          } else if (row.group_id) {
+            const viewingThisGroup =
+              activeNavRef.current === row.group_id && mainViewRef.current === "chat";
+            if (!viewingThisGroup) {
+              setUnreadGroupCounts((prev) => ({
+                ...prev,
+                [row.group_id!]: (prev[row.group_id!] || 0) + 1,
+              }));
+            }
+            if (!viewingThisGroup || !winFocused) {
+              soundManager.playMessageReceived();
+            }
+          }
         }
       )
       .subscribe();
@@ -747,6 +882,25 @@ export function App() {
     };
   }, [profile, activeNav, selectedDmFriendId, reloadMessages]);
 
+  // Clear unread counts when opening a DM or Group chat
+  useEffect(() => {
+    if (activeNav === "dm" && mainView === "chat" && selectedDmFriendId) {
+      setUnreadDmCounts((prev) => {
+        if (!prev[selectedDmFriendId]) return prev;
+        const next = { ...prev };
+        delete next[selectedDmFriendId];
+        return next;
+      });
+    } else if (activeNav !== "dm" && mainView === "chat") {
+      setUnreadGroupCounts((prev) => {
+        if (!prev[activeNav]) return prev;
+        const next = { ...prev };
+        delete next[activeNav];
+        return next;
+      });
+    }
+  }, [activeNav, mainView, selectedDmFriendId]);
+
   // Re-track Presence whenever activeCall changes (Online <-> Im Call + Voice Channel)
   useEffect(() => {
     if (!profile || !presenceChannelRef.current) return;
@@ -756,6 +910,7 @@ export function App() {
         username: profile.username,
         tag: profile.tag,
         avatarColor: profile.avatar_color,
+        avatarUrl: profile.avatar_url || null,
         status: activeCall ? "in-call" : "online",
         activeVoiceChannelId: activeCall?.channelId || null,
         activeVoiceChannelLabel: activeCall?.title || null,
@@ -777,11 +932,12 @@ export function App() {
         fromUsername: profile.username,
         fromTag: profile.tag,
         fromAvatarColor: profile.avatar_color,
+        fromAvatarUrl: profile.avatar_url || null,
         toUserId: friend.id,
         withVideo,
       };
       setOutgoingCall({ target: friend, payload, withVideo });
-      startOutgoingRing();
+      soundManager.startOutgoingRing();
       await sendCallBroadcast(friend.id, "call-invite", payload as unknown as Record<string, unknown>);
     },
     [profile, sendCallBroadcast]
@@ -791,7 +947,7 @@ export function App() {
     async (withVideo: boolean) => {
       const invite = incomingCall;
       if (!invite || !profile) return;
-      stopRing();
+      soundManager.stopRing();
       setIncomingCall(null);
       await sendCallBroadcast(invite.fromUserId, "call-accepted", { callId: invite.callId });
 
@@ -937,7 +1093,7 @@ export function App() {
   const handleDeclineIncomingCall = useCallback(async () => {
     const invite = incomingCall;
     if (!invite) return;
-    stopRing();
+    soundManager.stopRing();
     setIncomingCall(null);
     await sendCallBroadcast(invite.fromUserId, "call-declined", { callId: invite.callId });
   }, [incomingCall, sendCallBroadcast]);
@@ -945,7 +1101,7 @@ export function App() {
   const handleCancelOutgoingCall = useCallback(async () => {
     const out = outgoingCall;
     if (!out) return;
-    stopRing();
+    soundManager.stopRing();
     setOutgoingCall(null);
     await sendCallBroadcast(out.target.id, "call-cancelled", { callId: out.payload.callId });
   }, [outgoingCall, sendCallBroadcast]);
@@ -1010,7 +1166,7 @@ export function App() {
       return;
     }
     try {
-      await manager.startWebcam(prefs.camId, prefs.webcamQuality);
+      await manager.startWebcam(prefs.camId, prefs.webcamQuality, prefs.webcamBackground);
       refreshDevices();
     } catch (err) {
       setMediaNotice(
@@ -1019,14 +1175,21 @@ export function App() {
     }
   };
 
-  const handleToggleScreen = async () => {
+  const handleToggleScreen = () => {
     setMediaNotice(null);
     if (selfParticipant?.screenStream) {
       manager.stopScreenShare();
       return;
     }
+    setScreenshareModalOpen(true);
+  };
+
+  const handleStartScreenShare = async (config: ScreenShareConfig) => {
+    setScreenshareModalOpen(false);
+    setPrefs((prev) => ({ ...prev, screenConfig: config }));
+    setMediaNotice(null);
     try {
-      await manager.startScreenShare(prefs.screenQuality);
+      await manager.startScreenShare(config);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
       if (!msg.toLowerCase().includes("cancel") && !msg.toLowerCase().includes("denied")) {
@@ -1078,6 +1241,23 @@ export function App() {
     [friends]
   );
 
+  const totalUnreadDmCount = useMemo(
+    () => Object.values(unreadDmCounts).reduce((sum, n) => sum + n, 0),
+    [unreadDmCounts]
+  );
+
+  const obsParticipants = useMemo(() => {
+    const map = new Map<string, Profile>();
+    if (profile) map.set(profile.id, profile);
+    for (const f of acceptedFriends) {
+      map.set(f.profile.id, f.profile);
+    }
+    for (const m of groupMembers) {
+      map.set(m.profile.id, m.profile);
+    }
+    return Array.from(map.values());
+  }, [profile, acceptedFriends, groupMembers]);
+
   const dspDisabled =
     !prefs.audioProcessing.echoCancellation &&
     !prefs.audioProcessing.noiseSuppression &&
@@ -1097,13 +1277,15 @@ export function App() {
     return (
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0d0f14] text-zinc-100">
         {availableUpdate && !updateDismissed && (
-          <UpdateBanner
-            version={availableUpdate.version}
+          <UpdateModal
+            currentVersion={appVersion}
+            newVersion={availableUpdate.version}
+            releaseNotes={availableUpdate.body}
             installing={installingUpdate}
             progressPct={updateProgressPct}
             errorMessage={updateError}
             onInstall={handleInstallUpdate}
-            onDismiss={() => setUpdateDismissed(true)}
+            onRemindLater={() => setUpdateDismissed(true)}
           />
         )}
         <AuthView
@@ -1170,13 +1352,15 @@ export function App() {
       ))}
 
       {availableUpdate && !updateDismissed && (
-        <UpdateBanner
-          version={availableUpdate.version}
+        <UpdateModal
+          currentVersion={appVersion}
+          newVersion={availableUpdate.version}
+          releaseNotes={availableUpdate.body}
           installing={installingUpdate}
           progressPct={updateProgressPct}
           errorMessage={updateError}
           onInstall={handleInstallUpdate}
-          onDismiss={() => setUpdateDismissed(true)}
+          onRemindLater={() => setUpdateDismissed(true)}
         />
       )}
 
@@ -1212,9 +1396,9 @@ export function App() {
             }`}
           >
             <Radio className="h-5 w-5" />
-            {incomingRequestCount > 0 && (
+            {incomingRequestCount + totalUnreadDmCount > 0 && (
               <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white shadow">
-                {incomingRequestCount}
+                {incomingRequestCount + totalUnreadDmCount}
               </span>
             )}
           </button>
@@ -1226,6 +1410,7 @@ export function App() {
             {groups.map((g) => {
               const occupants = getVoiceOccupants(`group:${g.id}`);
               const isSelected = activeNav === g.id;
+              const groupUnread = unreadGroupCounts[g.id] || 0;
               return (
                 <button
                   key={g.id}
@@ -1239,11 +1424,30 @@ export function App() {
                   title={`${g.name}${occupants.length > 0 ? ` (${occupants.length} im Voice)` : ""}`}
                   className={`relative flex h-12 w-12 items-center justify-center rounded-2xl text-sm font-bold transition-all ${
                     isSelected
-                      ? "bg-indigo-500 text-white shadow-lg shadow-indigo-500/25"
-                      : "bg-[#161923] text-zinc-300 hover:rounded-xl hover:bg-indigo-500/70 hover:text-white"
+                      ? "ring-2 ring-white/80 shadow-lg"
+                      : "hover:rounded-xl opacity-90 hover:opacity-100"
                   }`}
+                  style={{
+                    backgroundColor: g.avatar_url
+                      ? undefined
+                      : isSelected
+                        ? g.accent_color || "#6366f1"
+                        : "#161923",
+                  }}
                 >
-                  {getInitials(g.name)}
+                  <Avatar
+                    name={g.name}
+                    color={isSelected ? g.accent_color || "#6366f1" : g.accent_color || "#27272a"}
+                    imageUrl={g.avatar_url}
+                    sizeClass="h-12 w-12"
+                    textClass="text-sm"
+                    roundedClass="rounded-2xl"
+                  />
+                  {groupUnread > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white shadow">
+                      {groupUnread}
+                    </span>
+                  )}
                   {occupants.length > 0 && (
                     <span className="absolute -right-0.5 -bottom-0.5 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-[#0a0c10] bg-emerald-400 px-0.5 text-[9px] font-bold text-black">
                       {occupants.length}
@@ -1321,6 +1525,7 @@ export function App() {
                   const status = getStatus(item.profile.id);
                   const isSelected =
                     mainView === "chat" && selectedDmFriendId === item.profile.id;
+                  const unread = unreadDmCounts[item.profile.id] || 0;
                   return (
                     <div
                       key={item.friendshipId}
@@ -1339,12 +1544,13 @@ export function App() {
                         className="flex flex-1 items-center gap-2.5 min-w-0 text-left"
                       >
                         <div className="relative shrink-0">
-                          <div
-                            className="flex h-8 w-8 items-center justify-center rounded-full text-[11px] font-bold text-white"
-                            style={{ backgroundColor: item.profile.avatar_color }}
-                          >
-                            {getInitials(item.profile.username)}
-                          </div>
+                          <Avatar
+                            name={item.profile.username}
+                            color={item.profile.avatar_color}
+                            imageUrl={item.profile.avatar_url}
+                            sizeClass="h-8 w-8"
+                            textClass="text-[11px]"
+                          />
                           <span
                             className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#10131b] ${
                               status === "in-call"
@@ -1355,9 +1561,16 @@ export function App() {
                             }`}
                           />
                         </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium">
-                            {item.profile.username}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-medium">
+                              {item.profile.username}
+                            </span>
+                            {unread > 0 && (
+                              <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                                {unread}
+                              </span>
+                            )}
                           </div>
                           <div className="truncate text-[10px] text-zinc-500">
                             {status === "in-call"
@@ -1424,21 +1637,33 @@ export function App() {
                   </button>
                 </div>
 
-                {activeGroup.owner_id !== profile.id && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await leaveGroup(activeGroup.id, profile.id);
-                      setActiveNav("dm");
-                      setMainView("friends");
-                      reloadSocialData(profile.id);
-                    }}
-                    title="Gruppe verlassen"
-                    className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <div className="flex items-center gap-1 shrink-0">
+                  {activeGroup.owner_id === profile.id && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingGroup(activeGroup)}
+                      title="Gruppe personalisieren (Bild, Beschreibung, Farbe)"
+                      className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+                    >
+                      <Palette className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {activeGroup.owner_id !== profile.id && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await leaveGroup(activeGroup.id, profile.id);
+                        setActiveNav("dm");
+                        setMainView("friends");
+                        reloadSocialData(profile.id);
+                      }}
+                      title="Gruppe verlassen"
+                      className="rounded-lg p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
@@ -1450,14 +1675,21 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setMainView("chat")}
-                    className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors ${
                       mainView === "chat"
                         ? "bg-white/[0.09] text-white"
                         : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
                     }`}
                   >
-                    <Hash className="h-4 w-4 text-zinc-400" />
-                    <span>allgemein</span>
+                    <span className="flex items-center gap-2">
+                      <Hash className="h-4 w-4 text-zinc-400" />
+                      <span>allgemein</span>
+                    </span>
+                    {(unreadGroupCounts[activeGroup.id] || 0) > 0 && (
+                      <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                        {unreadGroupCounts[activeGroup.id]}
+                      </span>
+                    )}
                   </button>
                 </div>
 
@@ -1489,12 +1721,13 @@ export function App() {
                         key={occ.userId}
                         className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-zinc-200"
                       >
-                        <div
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                          style={{ backgroundColor: occ.avatarColor }}
-                        >
-                          {getInitials(occ.username)}
-                        </div>
+                        <Avatar
+                          name={occ.username}
+                          color={occ.avatarColor}
+                          imageUrl={occ.avatarUrl}
+                          sizeClass="h-5 w-5"
+                          textClass="text-[9px]"
+                        />
                         <span className="truncate">{occ.username}</span>
                       </div>
                     ))}
@@ -1515,12 +1748,13 @@ export function App() {
                           className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-zinc-300"
                         >
                           <div className="relative">
-                            <div
-                              className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                              style={{ backgroundColor: m.profile.avatar_color }}
-                            >
-                              {getInitials(m.profile.username)}
-                            </div>
+                            <Avatar
+                              name={m.profile.username}
+                              color={m.profile.avatar_color}
+                              imageUrl={m.profile.avatar_url}
+                              sizeClass="h-6 w-6"
+                              textClass="text-[10px]"
+                            />
                             <span
                               className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#10131b] ${
                                 status === "in-call"
@@ -1581,12 +1815,13 @@ export function App() {
               className="flex w-full items-center gap-3 rounded-xl bg-white/[0.03] px-2.5 py-2 text-left hover:bg-white/[0.07] transition-colors"
             >
               <div className="relative shrink-0">
-                <div
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-base font-bold text-white shadow-md"
-                  style={{ backgroundColor: profile.avatar_color }}
-                >
-                  {getInitials(profile.username)}
-                </div>
+                <Avatar
+                  name={profile.username}
+                  color={profile.avatar_color}
+                  imageUrl={profile.avatar_url}
+                  sizeClass="h-11 w-11 shadow-md"
+                  textClass="text-base"
+                />
                 <span
                   className={`absolute -right-0.5 -bottom-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#0b0d13] ${
                     activeCall ? "bg-indigo-400" : "bg-emerald-400"
@@ -1646,9 +1881,12 @@ export function App() {
                 type="button"
                 onClick={() => setSettingsOpen(true)}
                 title="Einstellungen & Updates"
-                className="flex items-center justify-center rounded-lg bg-white/[0.04] py-1.5 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                className="relative flex items-center justify-center rounded-lg bg-white/[0.04] py-1.5 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
               >
                 <Sliders className="h-4 w-4" />
+                {availableUpdate && (
+                  <span className="absolute right-2 top-1 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-[#0b0d13]" />
+                )}
               </button>
 
               <button
@@ -1676,7 +1914,8 @@ export function App() {
               mediaNotice={mediaNotice}
               dspDisabled={dspDisabled}
               webcamQuality={prefs.webcamQuality}
-              screenQuality={prefs.screenQuality}
+              screenConfig={prefs.screenConfig}
+              hasUpdateAvailable={Boolean(availableUpdate)}
               onlineInvitableFriends={onlineInvitableFriends}
               addingFriendToCall={addingFriendToCall}
               chatMessages={callChatMessages}
@@ -1694,9 +1933,6 @@ export function App() {
               onToggleDeafen={() => manager.toggleDeafen()}
               onToggleWebcam={handleToggleWebcam}
               onToggleScreen={handleToggleScreen}
-              onChangeScreenQuality={(screenQuality) =>
-                setPrefs((p) => ({ ...p, screenQuality }))
-              }
               onOpenSettings={() => setSettingsOpen(true)}
               onLeaveCall={handleLeaveCall}
             />
@@ -1705,6 +1941,8 @@ export function App() {
               mode="group"
               title="allgemein"
               subtitle={`${activeGroup.name} · Invite-Code: ${activeGroup.invite_code}`}
+              groupDescription={activeGroup.description}
+              groupAccentColor={activeGroup.accent_color}
               messages={messages}
               loading={loadingMessages}
               myUserId={profile.id}
@@ -1802,10 +2040,31 @@ export function App() {
         }}
       />
 
-      {/* Settings Modal (Audio/Video Devices, Mic-Test, VoiceGate, Studio Opus DSP, Updates) */}
+      {/* Group Customization Modal (Owner only) */}
+      <GroupSettingsModal
+        key={editingGroup?.id || "none"}
+        group={editingGroup}
+        onClose={() => setEditingGroup(null)}
+        onUpdated={(updated) => {
+          setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+        }}
+      />
+
+      {/* Screenshare Setup Modal (Source/Resolution, 60 FPS, Bitrate Dropdown) */}
+      <ScreenshareSetupModal
+        open={screenshareModalOpen}
+        initialConfig={prefs.screenConfig}
+        onClose={() => setScreenshareModalOpen(false)}
+        onStart={handleStartScreenShare}
+      />
+
+      {/* Settings Modal (Audio/Sounds, Video/Background, Profile/Themes, OBS, Updates) */}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        profile={profile}
+        obsParticipants={obsParticipants}
+        obsServerInfo={obsServerInfo}
         audioInputs={audioInputs}
         audioOutputs={audioOutputs}
         videoInputs={videoInputs}
@@ -1814,10 +2073,14 @@ export function App() {
         selectedCamId={prefs.camId}
         audioProcessing={prefs.audioProcessing}
         voiceGateThresholdDb={prefs.voiceGateThresholdDb}
+        soundSettings={prefs.soundSettings}
         webcamQuality={prefs.webcamQuality}
-        screenQuality={prefs.screenQuality}
+        webcamBackground={prefs.webcamBackground}
+        theme={prefs.theme}
         activeWebcamStream={selfParticipant?.webcamStream || null}
         appVersion={appVersion}
+        hasUpdateAvailable={Boolean(availableUpdate)}
+        availableUpdateVersion={availableUpdate?.version || null}
         checkingUpdate={checkingUpdate}
         updateCheckNote={updateCheckNote}
         onSelectMic={handleSelectMic}
@@ -1825,16 +2088,23 @@ export function App() {
         onSelectCam={handleSelectCam}
         onChangeAudioProcessing={handleChangeAudioProcessing}
         onChangeVoiceGateThreshold={handleChangeVoiceGateThreshold}
+        onChangeSoundSettings={(soundSettings) =>
+          setPrefs((p) => ({ ...p, soundSettings }))
+        }
         onChangeWebcamQuality={(webcamQuality) => {
           setPrefs((p) => ({ ...p, webcamQuality }));
           if (selfParticipant?.webcamStream) {
             manager.updateWebcamSettings(prefsRef.current.camId, webcamQuality).catch(() => {});
           }
         }}
-        onChangeScreenQuality={(screenQuality) =>
-          setPrefs((p) => ({ ...p, screenQuality }))
-        }
+        onChangeWebcamBackground={(webcamBackground) => {
+          setPrefs((p) => ({ ...p, webcamBackground }));
+          manager.updateWebcamBackground(webcamBackground).catch(() => {});
+        }}
+        onChangeTheme={(theme) => setPrefs((p) => ({ ...p, theme }))}
+        onProfileUpdated={(updated) => setProfile(updated)}
         onCheckForUpdates={() => checkForUpdates(false)}
+        onOpenUpdateModal={() => setUpdateDismissed(false)}
       />
     </div>
   );

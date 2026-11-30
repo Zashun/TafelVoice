@@ -173,10 +173,15 @@ export function ParticipantRow({
           </div>
         </>
       ) : (
-        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
           <span className="rounded-md bg-indigo-500/10 border border-indigo-500/20 px-1.5 py-0.5 font-mono text-indigo-300">
             Opus 256k CBR Stereo · 48 kHz
           </span>
+          {participant.hasWebcam && stats.videoBitrateKbps > 0 && (
+            <span className="rounded-md bg-violet-500/15 border border-violet-500/25 px-1.5 py-0.5 font-mono text-violet-300">
+              Cam: {(stats.videoBitrateKbps / 1000).toFixed(1)} Mbit/s
+            </span>
+          )}
         </div>
       )}
     </div>

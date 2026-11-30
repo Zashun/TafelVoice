@@ -1,4 +1,9 @@
-import { AudioProcessingSettings, VIDEO_QUALITY_PRESETS, VideoQualityPreset } from "../types/rtc";
+import {
+  AudioProcessingSettings,
+  ScreenShareConfig,
+  VIDEO_QUALITY_PRESETS,
+  VideoQualityPreset,
+} from "../types/rtc";
 
 let sharedAudioContext: AudioContext | null = null;
 
@@ -192,17 +197,27 @@ export async function applyWebcamConstraints(
 }
 
 /**
- * Captures display/window via getDisplayMedia with selectable 720p/1080p and 30/60 FPS.
+ * Captures display/window via getDisplayMedia with native Source or 720p/1080p/1440p and 30/60 FPS.
  */
-export async function captureScreen(preset: VideoQualityPreset): Promise<MediaStream> {
-  const spec = VIDEO_QUALITY_PRESETS[preset];
+export async function captureScreen(config: ScreenShareConfig): Promise<MediaStream> {
+  const videoConstraints: MediaTrackConstraints = {
+    frameRate: { ideal: config.fps, max: config.fps },
+  };
+
+  if (config.resolution === "1440p") {
+    videoConstraints.width = { ideal: 2560, max: 2560 };
+    videoConstraints.height = { ideal: 1440, max: 1440 };
+  } else if (config.resolution === "1080p") {
+    videoConstraints.width = { ideal: 1920, max: 1920 };
+    videoConstraints.height = { ideal: 1080, max: 1080 };
+  } else if (config.resolution === "720p") {
+    videoConstraints.width = { ideal: 1280, max: 1280 };
+    videoConstraints.height = { ideal: 720, max: 720 };
+  }
+  // For "source", leave width/height unconstrained so native resolution is captured!
 
   const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: {
-      width: { ideal: spec.width, max: spec.width },
-      height: { ideal: spec.height, max: spec.height },
-      frameRate: { ideal: spec.fps, max: spec.fps },
-    },
+    video: videoConstraints,
     audio: {
       echoCancellation: false,
       noiseSuppression: false,
@@ -214,7 +229,7 @@ export async function captureScreen(preset: VideoQualityPreset): Promise<MediaSt
 
   const videoTrack = stream.getVideoTracks()[0];
   if (videoTrack && "contentHint" in videoTrack) {
-    videoTrack.contentHint = spec.fps >= 60 ? "motion" : "detail";
+    videoTrack.contentHint = config.fps >= 60 ? "motion" : "detail";
   }
 
   return stream;

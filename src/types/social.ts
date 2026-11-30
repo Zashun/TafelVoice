@@ -3,6 +3,7 @@ export interface Profile {
   username: string;
   tag: string;
   avatar_color: string;
+  avatar_url?: string | null;
   created_at?: string;
 }
 
@@ -19,6 +20,9 @@ export interface Group {
   owner_id: string;
   invite_code: string;
   voice_channel_name: string;
+  avatar_url?: string | null;
+  description?: string | null;
+  accent_color?: string | null;
   created_at: string;
 }
 
@@ -46,6 +50,7 @@ export interface UserPresence {
   username: string;
   tag: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   status: "online" | "in-call";
   activeVoiceChannelId: string | null;
   activeVoiceChannelLabel: string | null;
@@ -59,6 +64,7 @@ export interface CallSignalPayload {
   fromUsername: string;
   fromTag: string;
   fromAvatarColor: string;
+  fromAvatarUrl?: string | null;
   toUserId: string;
   withVideo?: boolean;
   groupId?: string;

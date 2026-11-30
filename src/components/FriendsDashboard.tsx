@@ -16,8 +16,8 @@ import {
   Profile,
   UserPresence,
   formatHandle,
-  getInitials,
 } from "../types/social";
+import { Avatar } from "./Avatar";
 
 interface FriendsDashboardProps {
   friends: FriendItem[];
@@ -188,12 +188,13 @@ export function FriendsDashboard({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="relative">
-                      <div
-                        className="flex h-10 w-10 items-center justify-center rounded-full text-xs font-bold text-white"
-                        style={{ backgroundColor: item.profile.avatar_color }}
-                      >
-                        {getInitials(item.profile.username)}
-                      </div>
+                      <Avatar
+                        name={item.profile.username}
+                        color={item.profile.avatar_color}
+                        imageUrl={item.profile.avatar_url}
+                        sizeClass="h-10 w-10"
+                        textClass="text-xs"
+                      />
                       <span
                         className={`absolute -right-0.5 -bottom-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#13161f] ${
                           status === "in-call"

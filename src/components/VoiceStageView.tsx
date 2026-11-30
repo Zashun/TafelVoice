@@ -28,13 +28,13 @@ import {
   X,
 } from "lucide-react";
 import { RoomSnapshot } from "../lib/roomManager";
-import { VIDEO_QUALITY_PRESETS, VideoQualityPreset } from "../types/rtc";
+import { ScreenShareConfig, VIDEO_QUALITY_PRESETS, VideoQualityPreset } from "../types/rtc";
 import {
   ActiveCallMeta,
   ChatMessage,
   Profile,
-  getInitials,
 } from "../types/social";
+import { Avatar } from "./Avatar";
 import { ParticipantRow } from "./ParticipantRow";
 import { StageTile, VideoTile } from "./VideoTile";
 
@@ -48,7 +48,8 @@ interface VoiceStageViewProps {
   mediaNotice: string | null;
   dspDisabled: boolean;
   webcamQuality: VideoQualityPreset;
-  screenQuality: VideoQualityPreset;
+  screenConfig: ScreenShareConfig;
+  hasUpdateAvailable?: boolean;
   onlineInvitableFriends: Profile[];
   addingFriendToCall: boolean;
   chatMessages: ChatMessage[];
@@ -64,7 +65,6 @@ interface VoiceStageViewProps {
   onToggleDeafen: () => void;
   onToggleWebcam: () => void;
   onToggleScreen: () => void;
-  onChangeScreenQuality: (preset: VideoQualityPreset) => void;
   onOpenSettings: () => void;
   onLeaveCall: () => void;
 }
@@ -84,7 +84,8 @@ export function VoiceStageView({
   mediaNotice,
   dspDisabled,
   webcamQuality,
-  screenQuality,
+  screenConfig,
+  hasUpdateAvailable = false,
   onlineInvitableFriends,
   addingFriendToCall,
   chatMessages,
@@ -100,7 +101,6 @@ export function VoiceStageView({
   onToggleDeafen,
   onToggleWebcam,
   onToggleScreen,
-  onChangeScreenQuality,
   onOpenSettings,
   onLeaveCall,
 }: VoiceStageViewProps) {
@@ -317,12 +317,13 @@ export function VoiceStageView({
                           className="flex w-full items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-2.5 py-2 text-left hover:bg-indigo-500/20 transition-colors"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <div
-                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                              style={{ backgroundColor: friend.avatar_color }}
-                            >
-                              {getInitials(friend.username)}
-                            </div>
+                            <Avatar
+                              name={friend.username}
+                              color={friend.avatar_color}
+                              imageUrl={friend.avatar_url}
+                              sizeClass="h-7 w-7"
+                              textClass="text-[10px]"
+                            />
                             <div className="min-w-0">
                               <div className="truncate text-xs font-medium text-white">
                                 {friend.username}
@@ -595,12 +596,13 @@ export function VoiceStageView({
                       const senderColor = m.sender?.avatar_color || "#6366f1";
                       return (
                         <div key={m.id} className="flex items-start gap-2.5">
-                          <div
-                            className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                            style={{ backgroundColor: senderColor }}
-                          >
-                            {getInitials(senderName)}
-                          </div>
+                          <Avatar
+                            name={senderName}
+                            color={senderColor}
+                            imageUrl={m.sender?.avatar_url}
+                            sizeClass="h-7 w-7 mt-0.5"
+                            textClass="text-[10px]"
+                          />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-baseline gap-1.5">
                               <span className="truncate text-xs font-semibold text-zinc-100">
@@ -698,7 +700,7 @@ export function VoiceStageView({
           <button
             type="button"
             onClick={onToggleWebcam}
-            title={`Webcam (${VIDEO_QUALITY_PRESETS[webcamQuality].label}, max 2 Mbit/s)`}
+            title={`Webcam (${VIDEO_QUALITY_PRESETS[webcamQuality].label}, max ${VIDEO_QUALITY_PRESETS[webcamQuality].bitrateMbpsLabel})`}
             className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium transition-colors ${
               selfParticipant?.webcamStream
                 ? "bg-indigo-500 text-white hover:bg-indigo-400"
@@ -713,47 +715,42 @@ export function VoiceStageView({
             <span className="hidden sm:inline">Cam</span>
           </button>
 
-          <div className="flex items-center">
-            <button
-              type="button"
-              onClick={onToggleScreen}
-              title={`Screenshare (${VIDEO_QUALITY_PRESETS[screenQuality].label}, max 6 Mbit/s)`}
-              className={`flex h-10 items-center gap-1.5 rounded-l-xl px-3.5 text-xs font-medium transition-colors ${
-                selfParticipant?.screenStream
-                  ? "bg-rose-500 text-white hover:bg-rose-400"
-                  : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
-              }`}
-            >
-              {selfParticipant?.screenStream ? (
-                <MonitorOff className="h-4 w-4" />
-              ) : (
-                <Monitor className="h-4 w-4" />
-              )}
-              <span className="hidden sm:inline">
-                {selfParticipant?.screenStream ? "Stopp" : "Screen"}
-              </span>
-            </button>
-            <select
-              value={screenQuality}
-              onChange={(e) => onChangeScreenQuality(e.target.value as VideoQualityPreset)}
-              disabled={Boolean(selfParticipant?.screenStream)}
-              className="h-10 rounded-r-xl border border-l-0 border-white/[0.08] bg-[#181c26] px-2 text-[11px] font-mono text-zinc-300 focus:outline-none disabled:opacity-50"
-            >
-              {Object.values(VIDEO_QUALITY_PRESETS).map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.id}
-                </option>
-              ))}
-            </select>
-          </div>
+          <button
+            type="button"
+            onClick={onToggleScreen}
+            title={
+              selfParticipant?.screenStream
+                ? "Bildschirmübertragung stoppen"
+                : `Bildschirm teilen (${
+                    screenConfig.resolution === "source" ? "Quelle" : screenConfig.resolution
+                  } · ${screenConfig.fps} FPS · ${screenConfig.bitrateMbps} Mbit/s)`
+            }
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium transition-colors ${
+              selfParticipant?.screenStream
+                ? "bg-rose-500 text-white hover:bg-rose-400"
+                : "bg-white/[0.06] text-zinc-100 border border-white/[0.08] hover:bg-white/10"
+            }`}
+          >
+            {selfParticipant?.screenStream ? (
+              <MonitorOff className="h-4 w-4" />
+            ) : (
+              <Monitor className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline">
+              {selfParticipant?.screenStream ? "Stopp" : "Bildschirm teilen"}
+            </span>
+          </button>
 
           <button
             type="button"
             onClick={onOpenSettings}
             title="Einstellungen"
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.06] text-zinc-200 hover:bg-white/10 transition-colors"
+            className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.06] text-zinc-200 hover:bg-white/10 transition-colors"
           >
             <Sliders className="h-4 w-4" />
+            {hasUpdateAvailable && (
+              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-[#11141c]" />
+            )}
           </button>
 
           <button
