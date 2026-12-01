@@ -4,9 +4,13 @@ Ressourcenschonende serverless Tauri v2 Desktop-App für Voice-Chat (48 kHz Opus
 
 ---
 
-## Aktueller Stand — Release `v1.7.0` (inkl. WebRTC-Sync & UX-Hotfixes)
+## Aktueller Stand — Release `v1.7.1`
 
-### Hotfixes nach Erst-Integration
+### Hotfixes & Verbesserungen in `v1.7.1`
+- **Desktop-Shortcut-, Installer- & Taskleisten-Icon (`src-tauri/build.rs`, `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json`)**:
+  - `cargo:rerun-if-changed=icons/icon.ico` (+ PNGs) in `build.rs` ergänzt, damit das Windows-EXE-Resource-Icon auch bei aktivem Rust-Cache zuverlässig neu kompiliert wird.
+  - `installerIcon: "icons/icon.ico"` in `tauri.conf.json` (`bundle.windows.nsis`) gesetzt und `window.set_icon(icon)` beim App-Start in `lib.rs` erzwungen.
+- **„Was ist neu“-Popup**: `v1.7.1`-Release-Eintrag mit allen Hotfix-Highlights in `src/data/changelog.ts` ergänzt.
 - **Kritischer WebRTC-Sync-, Zitter- & Reset-Fix (`TafelArcadePanel.tsx`, `roomManager.ts`, `HostBridge.ts`, `GameManager.ts`)**:
   - **Kein Echo & deterministischer Single-Host**: `sendArcadePacket` und `onArcadePacket` blockieren jedes Selbst-Echo; der Arcade-Host wird deterministisch über die alphabetisch kleinste sortierte Teilnehmer-ID gewählt, sodass immer exakt ein Client `isHost: true` erhält.
   - **`INIT_SESSION` strikt einmalig & entkoppeltes `PLAYERS_UPDATE`**: `INIT_SESSION` wird pro `iframe`-Mount garantiert nur einmal gesendet; `PLAYERS_UPDATE` wird über eine stabile Roster-Signatur (`hostId + IDs/Namen`) entkoppelt, sodass 100 ms-VAD-/Speaking-Updates oder WebRTC-Stats-Ticks niemals mehr `PLAYERS_UPDATE` / `CORE_REQUEST_SYNC` / Szenen-Resets während laufender Spiele auslösen.

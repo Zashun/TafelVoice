@@ -15,9 +15,48 @@ export interface ChangelogRelease {
   items: ChangelogItem[];
 }
 
-export const CURRENT_APP_VERSION = "1.7.0";
+export const CURRENT_APP_VERSION = "1.7.1";
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "1.7.1",
+    date: "2026-12-01",
+    headline: "TafelArcade Sync-Hotfix, Webcam-PiP & App-Icon-Fix",
+    subtitle:
+      "Butterweicher WebRTC-Multiplayer ohne Zittern oder Resets, schwebendes Webcam Bild-in-Bild im Arcade-Modus, größere NPC-Sprechblasen und das neue Desktop-/Taskleisten-Icon.",
+    items: [
+      {
+        category: "arcade",
+        title: "WebRTC-Sync-, Zitter- & Reset-Bug komplett behoben",
+        description:
+          "Deterministische Single-Host-Wahl, kein Paket-Echo, einmalige Session-Initialisierung ohne Mid-Game-Resets sowie weiche Anti-Jitter-Interpolation (lerp) für alle 8 Minigames.",
+        tags: [
+          "Kein Reset mehr",
+          "Anti-Jitter Lerp",
+          "Eindeutiger Host",
+          "Alle 8 Games",
+        ],
+      },
+      {
+        category: "feature",
+        title: "Webcam Bild-in-Bild (PiP) im Arcade-Modus",
+        description:
+          "Wenn Teilnehmer im Call ihre Kamera aktiv haben, erscheint über dem 3D-Arcade-Fenster ein kompaktes, per Drag verschiebbares und einklappbares PiP-Video-Overlay mit Speaking-Anzeige.",
+      },
+      {
+        category: "improvement",
+        title: "Größere NPC-Sprechblasen in der 3D-Lobby",
+        description:
+          "Die schwebenden Tipps der Lobby-NPCs sind jetzt fast doppelt so groß, schärfer und kontrastreicher — beim Vorbeilaufen sofort lesbar.",
+      },
+      {
+        category: "design",
+        title: "Neues App-Icon für Desktop-Shortcut, Installer & Taskleiste",
+        description:
+          "Das neue TafelVoice-Icon wird jetzt auch zuverlässig für Windows-Verknüpfungen, den NSIS-Installer, die Taskleiste und das Tray-Icon eingebunden.",
+      },
+    ],
+  },
   {
     version: "1.7.0",
     date: "2026-12-01",

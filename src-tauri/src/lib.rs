@@ -83,6 +83,9 @@ pub fn run() {
                 });
 
             if let Some(icon) = app.default_window_icon().cloned() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_icon(icon.clone());
+                }
                 tray_builder = tray_builder.icon(icon);
             }
 
