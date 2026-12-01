@@ -1,8 +1,13 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { HostBridge, type NetworkPacket } from './HostBridge';
 import { EconomyStore } from './EconomyStore';
 import { SoundManager } from './SoundManager';
-import { clearThreeScene } from './ProceduralUtils';
+import { clearThreeScene, enhanceSceneVisuals } from './ProceduralUtils';
 import { RouletteOverlay, type RouletteEntry } from '../ui/RouletteOverlay';
 import { CharacterEditorOverlay } from '../ui/CharacterEditorOverlay';
 
@@ -123,6 +128,10 @@ export class GameManager {
   public readonly economy: EconomyStore;
   public readonly sound: SoundManager;
 
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+  private readonly envRenderTarget: THREE.WebGLRenderTarget;
+
   private readonly canvas: HTMLCanvasElement;
   private readonly uiRoot: HTMLElement;
   private readonly topBarLayer: HTMLElement;
@@ -198,17 +207,51 @@ export class GameManager {
     );
     this.camera.position.set(0, 10, 16);
 
+    const initialW = window.innerWidth;
+    const initialH = Math.max(window.innerHeight, 1);
+    const cappedDpr = Math.min(window.devicePixelRatio || 1, 2);
+
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(cappedDpr);
+    this.renderer.setSize(initialW, initialH);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.12;
+
+    // Procedural HDRI Environment Map (PMREM + RoomEnvironment) for crisp metallic reflections
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.envRenderTarget.texture.userData.shared = true;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.65;
+
+    // Post-Processing Pipeline: RenderPass -> Selective/Threshold UnrealBloomPass -> OutputPass
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.setPixelRatio(cappedDpr);
+    this.composer.setSize(initialW, initialH);
+
+    const renderPass = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(initialW, initialH),
+      0.45, // strength
+      0.4,  // radius
+      0.85  // threshold (selective bloom: only bright neon/lasers/portals/flames glow)
+    );
+    const outputPass = new OutputPass();
+
+    this.composer.addPass(renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(outputPass);
 
     // UI layers
     this.topBarLayer = document.createElement('div');
@@ -834,6 +877,9 @@ export class GameManager {
     };
 
     this.activeGame.init(context);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.65;
+    enhanceSceneVisuals(this.scene);
     this.sound.setMusicMood(
       sceneId === 'lobby' ? 'lobby' : sceneId === 'vault-raiders' ? 'rpg' : 'action'
     );
@@ -1154,20 +1200,25 @@ export class GameManager {
         (Math.random() - 0.5) * 2 * mag
       );
       this.camera.position.add(this.shakeOffset);
-      this.renderer.render(this.scene, this.camera);
+      this.composer.render();
       this.camera.position.sub(this.shakeOffset);
       if (this.shakeTimer <= 0) this.shakeIntensity = 0;
     } else {
-      this.renderer.render(this.scene, this.camera);
+      this.composer.render();
     }
   }
 
   private handleResize(): void {
     const w = window.innerWidth;
     const h = Math.max(window.innerHeight, 1);
+    const cappedDpr = Math.min(window.devicePixelRatio || 1, 2);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(cappedDpr);
     this.renderer.setSize(w, h);
+    this.composer.setPixelRatio(cappedDpr);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(w, h);
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -1205,6 +1256,8 @@ export class GameManager {
     this.unsubScore?.();
     this.unsubSound?.();
     this.burstGeo.dispose();
+    this.composer.dispose();
+    this.envRenderTarget.dispose();
 
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('keydown', this.boundKeyDown);

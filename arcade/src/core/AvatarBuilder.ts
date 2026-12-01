@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { AvatarAppearance, EquippedCosmetics } from './HostBridge';
+import { getSharedAvatarNormalMap } from './ProceduralUtils';
 
 export interface AvatarRig {
   root: THREE.Group;
@@ -39,28 +40,34 @@ export function buildAvatarRig(
     root.add(ring);
   }
 
-  // Torso capsule
+  // Torso capsule with procedural micro-panel normal map & metallic sheen
+  const avatarNormal = getSharedAvatarNormalMap();
   const bodyGeo = new THREE.CapsuleGeometry(0.42, 0.72, 6, 12);
   const bodyMat = new THREE.MeshStandardMaterial({
     color: bodyCol,
     emissive: bodyCol,
-    emissiveIntensity: 0.22,
-    roughness: 0.36,
-    metalness: 0.42,
+    emissiveIntensity: 0.2,
+    roughness: 0.3,
+    metalness: 0.52,
+    envMapIntensity: 1.35,
+    normalMap: avatarNormal,
+    normalScale: new THREE.Vector2(0.32, 0.32),
     flatShading: true,
   });
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.position.y = 0.88;
   bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
   root.add(bodyMesh);
 
-  // Subtle accent belt ring around waist
+  // Subtle accent belt ring around waist (pops cleanly with Selective Bloom)
   const beltGeo = new THREE.TorusGeometry(0.41, 0.055, 8, 20);
   const beltMat = new THREE.MeshStandardMaterial({
     color: accentCol,
     emissive: accentCol,
-    emissiveIntensity: 0.85,
-    roughness: 0.2,
+    emissiveIntensity: 1.25,
+    roughness: 0.18,
+    metalness: 0.65,
   });
   const belt = new THREE.Mesh(beltGeo, beltMat);
   belt.rotation.x = Math.PI / 2;
@@ -74,12 +81,16 @@ export function buildAvatarRig(
   const headGeo = new THREE.DodecahedronGeometry(0.39, 0);
   const headMat = new THREE.MeshStandardMaterial({
     color: '#edf4ff',
-    roughness: 0.28,
-    metalness: 0.38,
+    roughness: 0.24,
+    metalness: 0.45,
+    envMapIntensity: 1.35,
+    normalMap: avatarNormal,
+    normalScale: new THREE.Vector2(0.22, 0.22),
     flatShading: true,
   });
   const headMesh = new THREE.Mesh(headGeo, headMat);
   headMesh.castShadow = true;
+  headMesh.receiveShadow = true;
   headGroup.add(headMesh);
 
   // Eye / Visor Styles

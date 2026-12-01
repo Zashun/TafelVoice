@@ -221,6 +221,15 @@ Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + can
 - **Adaptive Hintergrundmusik (`src/core/SoundManager.ts`, `src/core/GameManager.ts`)**:
   - Prozedurale Web-Audio-Synthwave-/Arcade-Musik mit 3 automatischen Stimmungen (*Lobby*, *Action*, *RPG*) und eigenem **`🎵` Musik-Lautstärkeregler + Mute-Button** in der Topbar (getrennt von `🔊` Effekten, in `localStorage` gespeichert).
 
+### Schritt 18: Zentrale 3D-Grafik-Pipeline — Post-Processing Bloom, HDRI-Reflexionen & PBR-Materialien
+- **Post-Processing & HDRI-Beleuchtung (`src/core/GameManager.ts`)**:
+  - Three.js `EffectComposer` mit `RenderPass` → **Selective/Threshold `UnrealBloomPass`** (`threshold: 0.85`, `strength: 0.45`, `radius: 0.4`) → `OutputPass` (ACESFilmic Tone-Mapping + sRGB) eingebaut, damit Neon-Kanten, Laser, Boost-Flammen, Münzen und Portale gestochen scharf leuchten ohne zu überstrahlen.
+  - Prozedurale HDRI-Environment-Map via `PMREMGenerator` + `RoomEnvironment` (`environmentIntensity: 0.65`) sowie `PCFSoftShadowMap` und auf max. `2` gedeckeltem `devicePixelRatio` für stabile Framerates.
+- **Prozedurale PBR-Materialien, Rim-Light & Avatar-Veredelung (`src/core/ProceduralUtils.ts`, `src/core/AvatarBuilder.ts`)**:
+  - Gemeinsam gecachte prozedurale Canvas-PBR-Texturen (`getSharedGridNormalMap`, `getSharedGridRoughnessMap`, `getSharedAvatarNormalMap`, geschützt vor vorzeitigem Dispose beim Szenenwechsel).
+  - `enhanceSceneVisuals(scene)` rüstet alle 8 Spiele und die Lobby beim Laden automatisch mit feineren Shadow-Biases, erhöhten HDRI-Reflexionen (`envMapIntensity`), Grid-Normal-/Roughness-Kacheln auf Böden/Wänden/Plattformen sowie einem kühlen Rim-Light für plastische 3D-Silhouetten auf.
+  - Spieler-Avatare in `AvatarBuilder.ts` mit Mikro-Panel-Normal-Map, höherem Metallglanz und leuchtendem Akzent-Gürtel veredelt.
+
 ---
 
 ## `HostBridge` postMessage-Schnittstelle (für TafelVoice-Integration)
