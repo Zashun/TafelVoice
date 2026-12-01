@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run arcade:build && tsc && vite build",
+    "build": "node scripts/build-arcade-if-needed.mjs && tsc && vite build",
+    "hotfix:build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "arcade:install": "npm --prefix arcade install",

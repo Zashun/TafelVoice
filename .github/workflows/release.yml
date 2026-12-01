@@ -20,23 +20,26 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            arcade/package-lock.json
 
       - name: Install Rust stable (MSVC)
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: "./src-tauri -> target"
-
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Install TafelArcade dependencies
-        run: npm run arcade:install
+        run: npm --prefix arcade ci
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri"
 
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v1
@@ -57,4 +60,4 @@ jobs:
             Bestehende Installationen erhalten dieses Update automatisch über den integrierten Auto-Updater.
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
+          uploadUpdaterJson: true

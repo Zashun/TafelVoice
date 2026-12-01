@@ -80,8 +80,9 @@ Ressourcenschonende serverless Tauri v2 Desktop-App für Voice-Chat (48 kHz Opus
 - **TafelVoice Dev-Server**: `npm run dev` (bzw. `npm run tauri dev`)
 - **TafelArcade Abhängigkeiten installieren**: `npm run arcade:install`
 - **TafelArcade standalone entwickeln**: `npm run arcade:dev`
-- **TafelArcade nach `public/arcade/` bauen**: `npm run arcade:build`
-- **Kompletter Produktions-Build**: `npm run build` (führt automatisch `npm run arcade:build && tsc && vite build` aus)
+- **TafelArcade nach `public/arcade/` bauen (erzwungen)**: `npm run arcade:build`
+- **Inkrementeller Produktions-Build**: `npm run build` — prüft über `scripts/build-arcade-if-needed.mjs`, ob `public/arcade/index.html` fehlt oder Dateien in `arcade/src/` (bzw. Arcade-Configs) neuer sind; unveränderte Arcade-Builds werden übersprungen (mit `FORCE_ARCADE_BUILD=1` erzwingbar).
+- **Schneller Frontend-Hotfix-Build**: `npm run hotfix:build` (`tsc && vite build`, ohne Arcade-Rebuild).
 
 ### GitHub-Release & Auto-Updater
 1. Neue Release-Notizen in `src/data/changelog.ts` ergänzen und `CURRENT_APP_VERSION` aktualisieren.
@@ -97,4 +98,4 @@ Ressourcenschonende serverless Tauri v2 Desktop-App für Voice-Chat (48 kHz Opus
    git tag vX.Y.Z
    git push && git push origin vX.Y.Z
    ```
-5. `.github/workflows/release.yml` wird automatisch durch Tags (`v*`) ausgelöst, führt `npm ci` + `npm run arcade:install` aus, baut über `tauri-apps/tauri-action@v1` (inkl. `npm run build` / `arcade:build`) den NSIS- & MSI-Installer und veröffentlicht das Release inkl. `latest.json` für den Tauri Auto-Updater.
+5. `.github/workflows/release.yml` wird automatisch durch Tags (`v*`) ausgelöst, nutzt **NPM-Caching** (`package-lock.json` + `arcade/package-lock.json`) und **Rust-Caching** (`swatinem/rust-cache@v2` mit `workspaces: "src-tauri"`), installiert Abhängigkeiten deterministisch (`npm ci` + `npm --prefix arcade ci`), baut über `tauri-apps/tauri-action@v1` den NSIS- & MSI-Installer und lädt das Release inkl. `latest.json` (`uploadUpdaterJson: true`) für den Tauri Auto-Updater hoch.
