@@ -48,6 +48,7 @@ type SoundboardListener = (event: {
   customAudioDataUrl?: string;
 }) => void;
 type GamePacketListener = (fromPeerId: string, packet: GamePacket) => void;
+type ArcadePacketListener = (fromPeerId: string, payload: unknown) => void;
 
 interface RemotePeerRecord {
   peerId: string;
@@ -124,6 +125,7 @@ export class TafelRoomManager {
   private listeners = new Set<SnapshotListener>();
   private soundboardListeners = new Set<SoundboardListener>();
   private gamePacketListeners = new Set<GamePacketListener>();
+  private arcadePacketListeners = new Set<ArcadePacketListener>();
 
   private peer: Peer | null = null;
   private beaconPeer: Peer | null = null;
@@ -204,6 +206,26 @@ export class TafelRoomManager {
     return () => {
       this.gamePacketListeners.delete(listener);
     };
+  }
+
+  onArcadePacket(listener: ArcadePacketListener): () => void {
+    this.arcadePacketListeners.add(listener);
+    return () => {
+      this.arcadePacketListeners.delete(listener);
+    };
+  }
+
+  sendArcadePacket(payload: unknown): void {
+    const wrapped = { __tafelArcade: true, payload };
+    for (const r of this.remotes.values()) {
+      if (r.dataConn?.open) {
+        try {
+          r.dataConn.send(wrapped);
+        } catch {
+          // ignore closed race
+        }
+      }
+    }
   }
 
   sendGamePacket(packet: GamePacket, targetPeerId?: string): void {
@@ -784,6 +806,15 @@ export class TafelRoomManager {
     }
 
     conn.on("data", (raw) => {
+      if (
+        raw &&
+        typeof raw === "object" &&
+        (raw as { __tafelArcade?: unknown }).__tafelArcade === true
+      ) {
+        const payload = (raw as { payload?: unknown }).payload;
+        this.arcadePacketListeners.forEach((fn) => fn(record.peerId, payload));
+        return;
+      }
       this.handleControlMessage(record.peerId, raw as ControlMessage);
     });
 

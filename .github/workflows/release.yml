@@ -35,6 +35,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Install TafelArcade dependencies
+        run: npm run arcade:install
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v1
         env:

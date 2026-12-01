@@ -44,6 +44,8 @@ import { ParticipantAudioElement } from "./components/ParticipantAudioElement";
 import { ScreenshareSetupModal } from "./components/ScreenshareSetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateModal } from "./components/UpdateModal";
+import { WhatsNewModal } from "./components/WhatsNewModal";
+import { CURRENT_APP_VERSION, getChangelogForVersion } from "./data/changelog";
 import { CamLayoutMode, VoiceStageView } from "./components/VoiceStageView";
 import { clearGlobalHotkeys, syncGlobalHotkeys } from "./lib/hotkeyManager";
 import { ObsBridge, ObsServerInfo } from "./lib/obsBridge";
@@ -322,7 +324,9 @@ export function App() {
   prefsRef.current = prefs;
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("1.6.0");
+  const [appVersion, setAppVersion] = useState(CURRENT_APP_VERSION);
+  const [versionResolved, setVersionResolved] = useState(false);
+  const [showWhatsNew, setShowWhatsNew] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -557,16 +561,42 @@ export function App() {
   }, [availableUpdate, installingUpdate]);
 
   useEffect(() => {
-    if (!isTauriRuntime) return;
+    if (!isTauriRuntime) {
+      setVersionResolved(true);
+      return;
+    }
     getVersion()
       .then((v) => setAppVersion(v))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setVersionResolved(true));
     checkForUpdates(true);
     const interval = window.setInterval(() => {
       checkForUpdates(true);
     }, 30 * 60 * 1000);
     return () => window.clearInterval(interval);
   }, [isTauriRuntime, checkForUpdates]);
+
+  // Show "What's New" modal once after installing a new app version
+  useEffect(() => {
+    if (!versionResolved || !appVersion) return;
+    try {
+      const lastSeen = window.localStorage.getItem("tafelvoice:lastSeenVersion");
+      if (lastSeen !== appVersion) {
+        setShowWhatsNew(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [versionResolved, appVersion]);
+
+  const handleDismissWhatsNew = useCallback(() => {
+    setShowWhatsNew(false);
+    try {
+      window.localStorage.setItem("tafelvoice:lastSeenVersion", appVersion);
+    } catch {
+      // ignore storage errors
+    }
+  }, [appVersion]);
 
   // Supabase Auth Session bootstrap
   useEffect(() => {
@@ -1687,6 +1717,13 @@ export function App() {
           errorMessage={updateError}
           onInstall={handleInstallUpdate}
           onRemindLater={() => setUpdateDismissed(true)}
+        />
+      )}
+
+      {showWhatsNew && !(availableUpdate && !updateDismissed) && (
+        <WhatsNewModal
+          release={getChangelogForVersion(appVersion)}
+          onClose={handleDismissWhatsNew}
         />
       )}
 

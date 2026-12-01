@@ -20,6 +20,7 @@ import {
   RectangleHorizontal,
   RectangleVertical,
   Sliders,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -52,6 +53,7 @@ import { ChatPanel } from "./ChatPanel";
 import { ActivitiesLauncherModal } from "./games/ActivitiesLauncherModal";
 import { GameStageView } from "./games/GameStageView";
 import { ParticipantRow } from "./ParticipantRow";
+import { TafelArcadePanel } from "./TafelArcadePanel";
 import { StageTile, VideoTile } from "./VideoTile";
 
 export type CamLayoutMode = "landscape" | "portrait";
@@ -143,6 +145,8 @@ export function VoiceStageView({
   const [soundboardError, setSoundboardError] = useState<string | null>(null);
   const [activitiesOpen, setActivitiesOpen] = useState(false);
   const [gameSession, setGameSession] = useState<GameSession | null>(null);
+  const [arcadeOpen, setArcadeOpen] = useState(false);
+  const [arcadeMinimized, setArcadeMinimized] = useState(false);
 
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const soundClipInputRef = useRef<HTMLInputElement | null>(null);
@@ -540,9 +544,24 @@ export function VoiceStageView({
         </div>
       )}
 
-      {/* Stage (or Active P2P Minigame) + Collapsible Right Sidebar */}
+      {/* Stage (or Active P2P Minigame / TafelArcade 3D Hub) + Collapsible Right Sidebar */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {gameSession && snapshot.selfPeerId ? (
+        {arcadeOpen && (
+          <TafelArcadePanel
+            manager={manager}
+            snapshot={snapshot}
+            myUserId={myUserId}
+            minimized={arcadeMinimized}
+            onToggleMinimize={() => setArcadeMinimized((v) => !v)}
+            onClose={() => {
+              setArcadeOpen(false);
+              setArcadeMinimized(false);
+            }}
+          />
+        )}
+
+        {(!arcadeOpen || arcadeMinimized) && (
+          gameSession && snapshot.selfPeerId ? (
           <GameStageView
             manager={manager}
             snapshot={snapshot}
@@ -559,6 +578,36 @@ export function VoiceStageView({
             isStageFullscreen ? "bg-[#0a0c10]" : ""
           }`}
         >
+          {arcadeOpen && arcadeMinimized && (
+            <div className="mb-3 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-gradient-to-r from-cyan-500/15 via-indigo-500/15 to-fuchsia-500/15 px-3.5 py-2 text-xs text-cyan-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="h-4 w-4 shrink-0 text-cyan-300" />
+                <span className="truncate font-medium">
+                  TafelArcade 3D läuft im Hintergrund (Session bleibt verbunden)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setArcadeMinimized(false)}
+                  className="rounded-lg bg-cyan-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-cyan-400 transition-colors"
+                >
+                  Wiederherstellen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setArcadeOpen(false);
+                    setArcadeMinimized(false);
+                  }}
+                  className="rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] text-zinc-200 hover:bg-rose-500/30 hover:text-white transition-colors"
+                >
+                  Beenden
+                </button>
+              </div>
+            </div>
+          )}
+
           {isStageFullscreen && (
             <button
               type="button"
@@ -605,6 +654,7 @@ export function VoiceStageView({
             </div>
           )}
         </div>
+        )
         )}
 
         {/* Collapsible Right Drawer: Participants & Diagnostics OR In-Call Chat */}
@@ -771,6 +821,31 @@ export function VoiceStageView({
             <span className="hidden sm:inline">
               {selfParticipant?.screenStream ? "Stopp" : "Bildschirm teilen"}
             </span>
+          </button>
+
+          {/* TafelArcade 3D Minigame Hub Button */}
+          <button
+            type="button"
+            onMouseEnter={() => soundManager.playHoverTick()}
+            onClick={() => {
+              if (!arcadeOpen) {
+                setArcadeOpen(true);
+                setArcadeMinimized(false);
+              } else {
+                setArcadeMinimized((v) => !v);
+              }
+            }}
+            title="TafelArcade 3D-Minigames öffnen (WebRTC-Sync + Supabase-Profil)"
+            className={`flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold tv-hover-lift transition-all ${
+              arcadeOpen && !arcadeMinimized
+                ? "bg-gradient-to-r from-cyan-500 to-fuchsia-500 text-slate-950 shadow-lg shadow-cyan-500/25"
+                : arcadeOpen && arcadeMinimized
+                  ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 hover:bg-cyan-500/30"
+                  : "bg-gradient-to-r from-cyan-500/15 to-fuchsia-500/15 text-cyan-200 border border-cyan-400/35 hover:border-cyan-300/60 hover:from-cyan-500/25 hover:to-fuchsia-500/25"
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            <span className="hidden sm:inline">Arcade</span>
           </button>
 
           {/* Minigames / Activities Launcher Button */}

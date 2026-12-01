@@ -1,14 +1,17 @@
 {
   "name": "tafelvoice",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Ressourcenschonende serverless Tauri v2 Voice-, Webcam- & Screensharing-App",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "npm run arcade:build && tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "arcade:install": "npm --prefix arcade install",
+    "arcade:dev": "npm --prefix arcade run dev",
+    "arcade:build": "npm --prefix arcade run build"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.3",
