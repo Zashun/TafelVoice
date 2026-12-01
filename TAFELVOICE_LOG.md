@@ -4,7 +4,19 @@ Ressourcenschonende serverless Tauri v2 Desktop-App für Voice-Chat (48 kHz Opus
 
 ---
 
-## Aktueller Stand — Release `v1.7.0`
+## Aktueller Stand — Release `v1.7.0` (inkl. WebRTC-Sync & UX-Hotfixes)
+
+### Hotfixes nach Erst-Integration
+- **Kritischer WebRTC-Sync-, Zitter- & Reset-Fix (`TafelArcadePanel.tsx`, `roomManager.ts`, `HostBridge.ts`, `GameManager.ts`)**:
+  - **Kein Echo & deterministischer Single-Host**: `sendArcadePacket` und `onArcadePacket` blockieren jedes Selbst-Echo; der Arcade-Host wird deterministisch über die alphabetisch kleinste sortierte Teilnehmer-ID gewählt, sodass immer exakt ein Client `isHost: true` erhält.
+  - **`INIT_SESSION` strikt einmalig & entkoppeltes `PLAYERS_UPDATE`**: `INIT_SESSION` wird pro `iframe`-Mount garantiert nur einmal gesendet; `PLAYERS_UPDATE` wird über eine stabile Roster-Signatur (`hostId + IDs/Namen`) entkoppelt, sodass 100 ms-VAD-/Speaking-Updates oder WebRTC-Stats-Ticks niemals mehr `PLAYERS_UPDATE` / `CORE_REQUEST_SYNC` / Szenen-Resets während laufender Spiele auslösen.
+  - **Anti-Jitter-Interpolation**: `HostBridge.ts` verwirft veraltete/out-of-order `*_STATE`-Pakete und stellt `smoothNetLerp(dt)` (0,28 pro 60 Hz-Frame, geklemmt auf `0,18–0,35`) für alle 8 Minigames sowie die 3D-Lobby bereit.
+- **NPC-Sprechblasen in der 3D-Lobby (`arcade/src/hub/LobbyScene.ts`)**:
+  - Canvas auf `1024×360`, Schriftgrößen auf `38px`/`36px`, kontrastreiche dunkle Blase mit Glow-Rahmen, Sprite-Skalierung auf `9.4 × 3.3` (~1,8× größer) und Auslöse-Distanz auf `6.5` erhöht.
+- **Webcam Bild-in-Bild (PiP) im Arcade-Modus (`src/components/TafelArcadePanel.tsx`)**:
+  - Sobald mindestens ein Call-Teilnehmer (Remote oder lokal) die Kamera aktiviert hat, erscheint über dem Arcade-`iframe` (`z-30`) ein kompaktes, per Drag verschiebbares & einklappbares PiP-Webcam-Fenster mit Speaking-Ring und Mute-Indikator.
+
+---
 
 ### 1. TafelArcade 3D-Minigame-Hub Integration
 - **Quellcode & Build-Ausgabe**:

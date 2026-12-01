@@ -163,6 +163,16 @@ export function defaultCosmetics(): EquippedCosmetics {
   };
 }
 
+/**
+ * Frame-rate-independent smooth interpolation factor for WebRTC remote entities.
+ * Targets ~0.28 per frame at 60 FPS and clamps to [0.18, 0.35] to eliminate jitter.
+ */
+export function smoothNetLerp(dt: number, basePer60Hz = 0.28): number {
+  const safeDt = Math.max(0.001, Math.min(0.05, dt));
+  const raw = 1 - Math.pow(1 - basePer60Hz, safeDt * 60);
+  return Math.min(0.35, Math.max(0.18, raw));
+}
+
 function normalizeProfile(
   raw: Partial<PlayerProfile> & { id: string; name: string },
   isHost: boolean
@@ -289,6 +299,8 @@ export class HostBridge {
   private hostId: string;
   private roomId = 'standalone-dev';
   private initialRpgData: Record<string, unknown> | null = null;
+  private embeddedInitialized = false;
+  private lastStateTimestamps = new Map<string, number>();
   private peers = new Map<string, PeerEntry>();
   private readonly joinedAt = Date.now() + Math.random();
 
@@ -406,6 +418,11 @@ export class HostBridge {
       case 'INIT_SESSION': {
         const payload = data.payload as SessionInitPayload | undefined;
         if (!payload || !payload.localPlayer) return;
+        // Never re-initialize an already active embedded session (prevents mid-game resets)
+        if (this.embeddedInitialized && this.localPlayer.id === payload.localPlayer.id) {
+          return;
+        }
+        this.embeddedInitialized = true;
 
         this.hostId = payload.hostId || payload.localPlayer.id;
         this.roomId = payload.roomId || 'tafelvoice-room';
@@ -453,13 +470,30 @@ export class HostBridge {
           | { players?: Array<Partial<PlayerProfile> & { id: string; name: string }>; hostId?: string }
           | undefined;
         if (!payload?.players) return;
-        if (payload.hostId) {
-          this.hostId = payload.hostId;
-        }
+
+        const prevHostId = this.hostId;
+        const nextHostId = payload.hostId || this.hostId;
+
         const prevMap = new Map<string, PlayerProfile>();
         for (const [id, entry] of this.peers.entries()) {
           prevMap.set(id, entry.profile);
         }
+
+        // Check if hostId or roster (IDs / names) actually changed before emitting session change
+        let rosterChanged = prevHostId !== nextHostId || prevMap.size !== payload.players.length;
+        if (!rosterChanged) {
+          for (const p of payload.players) {
+            const prev = prevMap.get(p.id);
+            if (!prev || prev.name !== p.name) {
+              rosterChanged = true;
+              break;
+            }
+          }
+        }
+        if (!rosterChanged) return;
+
+        this.hostId = nextHostId;
+        this.localPlayer.isHost = this.localPlayer.id === this.hostId;
         this.peers.clear();
         for (const p of payload.players) {
           const prev = prevMap.get(p.id);
@@ -477,6 +511,13 @@ export class HostBridge {
             lastSeen: Date.now(),
           });
         }
+        if (!this.peers.has(this.localPlayer.id)) {
+          this.peers.set(this.localPlayer.id, {
+            profile: { ...this.localPlayer },
+            joinedAt: 0,
+            lastSeen: Date.now(),
+          });
+        }
         this.emitSessionChange();
         break;
       }
@@ -486,6 +527,14 @@ export class HostBridge {
         if (!packet || typeof packet.type !== 'string') return;
         if (packet.targetId && packet.targetId !== this.localPlayer.id) return;
         if (packet.senderId === this.localPlayer.id) return;
+
+        // Drop stale/out-of-order high-frequency state packets over WebRTC to prevent snap-back jitter
+        if (packet.type.endsWith('_STATE') && typeof packet.timestamp === 'number') {
+          const key = `${packet.senderId}:${packet.type}`;
+          const lastTs = this.lastStateTimestamps.get(key) ?? 0;
+          if (packet.timestamp < lastTs) return;
+          this.lastStateTimestamps.set(key, packet.timestamp);
+        }
 
         if (packet.type === PKT_EMBEDDED_PROFILE_UPDATE) {
           const patch = packet.payload as Partial<PlayerProfile> | undefined;

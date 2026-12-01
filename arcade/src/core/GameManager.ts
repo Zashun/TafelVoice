@@ -242,7 +242,7 @@ export class GameManager {
         this.renderRoleSelectionOverlay();
         this.checkRoleVotesComplete();
       }
-      if (!this.bridge.isHost()) {
+      if (!this.bridge.isHost() && this.activeSceneId === 'lobby') {
         this.bridge.sendPacket(PKT_REQUEST_SYNC, {}, this.bridge.getHostId());
       }
     });
@@ -720,8 +720,16 @@ export class GameManager {
       case PKT_SWITCH_SCENE: {
         const payload = packet.payload as SwitchScenePacket | undefined;
         if (!payload?.sceneId) return;
+        const incomingRoles = payload.assignedRoles ?? {};
+        // Ignore redundant scene switches for the scene we are already running
+        if (
+          payload.sceneId === this.activeSceneId &&
+          JSON.stringify(incomingRoles) === JSON.stringify(this.activeAssignedRoles)
+        ) {
+          return;
+        }
         this.clearRoleSelectionPhase();
-        this.loadSceneInternal(payload.sceneId, payload.assignedRoles ?? {});
+        this.loadSceneInternal(payload.sceneId, incomingRoles);
         break;
       }
 

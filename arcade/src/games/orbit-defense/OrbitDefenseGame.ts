@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
-import type { NetworkPacket, PlayerProfile } from '../../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket, type PlayerProfile } from '../../core/HostBridge';
 import { animateAvatarRig, buildAvatarRig, type AvatarRig } from '../../core/AvatarBuilder';
 import {
   createNameplateSprite,
@@ -1098,7 +1098,7 @@ export class OrbitDefenseGame implements IMinigame {
       this.ctx.bridge.sendPacket<OdInputPacket>(PKT_OD_INPUT, input);
     }
 
-    const t = Math.min(1, dt * 20);
+    const t = smoothNetLerp(dt, 0.28);
     for (const p of this.players) {
       p.pos.lerp(p.targetPos, t);
       p.up.copy(p.pos).normalize();

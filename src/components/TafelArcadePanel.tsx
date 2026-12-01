@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Crown,
   Gamepad2,
+  GripHorizontal,
   Loader2,
+  MicOff,
   Minimize2,
   Sparkles,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import {
@@ -34,11 +39,42 @@ function cleanDisplayName(raw: string): string {
   return base && base.length > 0 ? base : raw.trim() || "Spieler";
 }
 
-function resolveHostParticipant(participants: ParticipantState[]): ParticipantState | null {
-  if (participants.length === 0) return null;
-  const roomHost = participants.find((p) => p.isHost);
-  if (roomHost) return roomHost;
-  return [...participants].sort((a, b) => a.peerId.localeCompare(b.peerId))[0] ?? null;
+function PipWebcamTile({ participant }: { participant: ParticipantState }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !participant.webcamStream) return;
+    if (el.srcObject !== participant.webcamStream) {
+      el.srcObject = participant.webcamStream;
+    }
+    el.play().catch(() => {});
+  }, [participant.webcamStream]);
+
+  return (
+    <div
+      className={`relative aspect-video overflow-hidden rounded-lg bg-[#090c14] border transition-colors ${
+        participant.isSpeaking
+          ? "border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.45)]"
+          : "border-white/10"
+      }`}
+    >
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        className={`h-full w-full object-cover ${participant.isSelf ? "-scale-x-100" : ""}`}
+      />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2 py-1">
+        <span className="truncate text-[10px] font-semibold text-white drop-shadow">
+          {cleanDisplayName(participant.displayName)}
+          {participant.isSelf ? " (Du)" : ""}
+        </span>
+        {participant.isMuted && <MicOff className="h-3 w-3 shrink-0 text-rose-400" />}
+      </div>
+    </div>
+  );
 }
 
 export function TafelArcadePanel({
@@ -50,15 +86,30 @@ export function TafelArcadePanel({
   onClose,
 }: TafelArcadePanelProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const stageAreaRef = useRef<HTMLDivElement | null>(null);
   const iframeReadyRef = useRef(false);
   const sessionInitializedRef = useRef(false);
+  const lastSentRosterSigRef = useRef<string>("");
   const profileRef = useRef<ArcadeProfileRow | null>(null);
+  const selfPeerIdRef = useRef<string | null>(snapshot.selfPeerId);
+  selfPeerIdRef.current = snapshot.selfPeerId;
 
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [syncState, setSyncState] = useState<"loading" | "synced" | "saving">("loading");
   const [coinsDisplay, setCoinsDisplay] = useState<number | null>(null);
 
-  // Use Supabase user_id when every participant has a unique one; otherwise fall back to PeerJS peerId
+  // Floating Webcam PiP state (draggable & minimizable)
+  const [pipCollapsed, setPipCollapsed] = useState(false);
+  const [pipOffset, setPipOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDraggingPip, setIsDraggingPip] = useState(false);
+  const dragOriginRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  // Deterministic roster & single-host election (sorted alphabetically by participant ID)
   const arcadeRoster = useMemo(() => {
     const participants = snapshot.participants;
     const seenUsers = new Set<string>();
@@ -73,33 +124,57 @@ export function TafelArcadePanel({
     }
 
     const idOf = (p: ParticipantState) => (usePeerIds ? p.peerId : p.userId || p.peerId);
-    const hostParticipant = resolveHostParticipant(participants);
     const selfParticipant = participants.find((p) => p.isSelf) || null;
-    const hostId = hostParticipant ? idOf(hostParticipant) : myUserId || snapshot.selfPeerId || "local";
-
-    const players = participants.map((p) => ({
-      id: idOf(p),
-      name: cleanDisplayName(p.displayName),
-      isHost: idOf(p) === hostId,
-    }));
-
     const localId = selfParticipant
       ? idOf(selfParticipant)
       : myUserId || snapshot.selfPeerId || "local";
     const localName = selfParticipant ? cleanDisplayName(selfParticipant.displayName) : "Spieler";
+
+    const unsortedPlayers =
+      participants.length > 0
+        ? participants.map((p) => ({
+            id: idOf(p),
+            name: cleanDisplayName(p.displayName),
+          }))
+        : [{ id: localId, name: localName }];
+
+    // Deterministic sort guarantees every peer elects the EXACT same single hostId
+    const sortedPlayers = [...unsortedPlayers].sort((a, b) => a.id.localeCompare(b.id));
+    const hostId = sortedPlayers[0]?.id ?? localId;
+
+    const players = sortedPlayers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      isHost: p.id === hostId,
+    }));
+
+    const signature = `${hostId}|${players.map((p) => `${p.id}:${p.name}`).join(",")}`;
 
     return {
       localId,
       localName,
       hostId,
       isLocalHost: localId === hostId,
-      players: players.length > 0 ? players : [{ id: localId, name: localName, isHost: true }],
+      players,
+      signature,
       roomId: snapshot.status.roomSlug || snapshot.status.roomName || "tafelvoice-room",
     };
-  }, [snapshot.participants, snapshot.selfPeerId, snapshot.status.roomName, snapshot.status.roomSlug, myUserId]);
+  }, [
+    snapshot.participants,
+    snapshot.selfPeerId,
+    snapshot.status.roomName,
+    snapshot.status.roomSlug,
+    myUserId,
+  ]);
 
   const rosterRef = useRef(arcadeRoster);
   rosterRef.current = arcadeRoster;
+
+  // Active webcam streams in the call (remote + local) for PiP overlay
+  const activeWebcamParticipants = useMemo(
+    () => snapshot.participants.filter((p) => Boolean(p.webcamStream)),
+    [snapshot.participants]
+  );
 
   const postToIframe = useCallback((type: string, payload?: unknown) => {
     const target = iframeRef.current?.contentWindow;
@@ -111,7 +186,9 @@ export function TafelArcadePanel({
     }
   }, []);
 
-  const sendInitSession = useCallback(() => {
+  // Strictly sends INIT_SESSION exactly ONCE per iframe mount (never resets mid-game)
+  const sendInitSessionOnce = useCallback(() => {
+    if (sessionInitializedRef.current) return;
     const profile = profileRef.current;
     if (!profile || !iframeReadyRef.current) return;
 
@@ -127,6 +204,9 @@ export function TafelArcadePanel({
             ...(eyeStyle ? { eyeStyle } : {}),
           }
         : undefined;
+
+    sessionInitializedRef.current = true;
+    lastSentRosterSigRef.current = roster.signature;
 
     postToIframe("INIT_SESSION", {
       localPlayer: {
@@ -147,8 +227,6 @@ export function TafelArcadePanel({
       rpgProgress: profile.rpg_progress,
       rpg_progress: profile.rpg_progress,
     });
-
-    sessionInitializedRef.current = true;
   }, [postToIframe]);
 
   // 1. Load (or create with 100 starter coins) the user's Supabase arcade_profiles row
@@ -162,13 +240,13 @@ export function TafelArcadePanel({
       setCoinsDisplay(profile.coins);
       setProfileLoaded(true);
       setSyncState("synced");
-      sendInitSession();
+      sendInitSessionOnce();
     });
 
     return () => {
       cancelled = true;
     };
-  }, [myUserId, sendInitSession]);
+  }, [myUserId, sendInitSessionOnce]);
 
   // 2. Bridge window.postMessage <-> iframe (TAFEL_ARCADE_READY, NET_SEND, SYNC_ECONOMY, SYNC_RPG_DATA)
   useEffect(() => {
@@ -180,7 +258,7 @@ export function TafelArcadePanel({
       switch (data.type) {
         case "TAFEL_ARCADE_READY": {
           iframeReadyRef.current = true;
-          sendInitSession();
+          sendInitSessionOnce();
           break;
         }
 
@@ -256,27 +334,77 @@ export function TafelArcadePanel({
     return () => {
       window.removeEventListener("message", handleMessage);
     };
-  }, [manager, myUserId, sendInitSession]);
+  }, [manager, myUserId, sendInitSessionOnce]);
 
-  // 3. Forward incoming WebRTC DataChannel arcade packets into the iframe as NET_RECEIVE
+  // 3. Forward incoming WebRTC DataChannel arcade packets into the iframe as NET_RECEIVE (zero self-echo)
   useEffect(() => {
-    return manager.onArcadePacket((_fromPeerId, payload) => {
+    return manager.onArcadePacket((fromPeerId, payload) => {
+      if (fromPeerId === selfPeerIdRef.current) return;
+      if (
+        payload &&
+        typeof payload === "object" &&
+        (payload as { senderId?: unknown }).senderId === rosterRef.current.localId
+      ) {
+        return;
+      }
       postToIframe("NET_RECEIVE", payload);
     });
   }, [manager, postToIframe]);
 
-  // 4. Push live PLAYERS_UPDATE whenever participants join/leave or host changes
+  // 4. Push PLAYERS_UPDATE ONLY when the actual roster signature (IDs / names / hostId) changes
   useEffect(() => {
     if (!sessionInitializedRef.current || !profileLoaded) return;
+    if (arcadeRoster.signature === lastSentRosterSigRef.current) return;
+
+    lastSentRosterSigRef.current = arcadeRoster.signature;
     postToIframe("PLAYERS_UPDATE", {
       players: arcadeRoster.players,
       hostId: arcadeRoster.hostId,
     });
-  }, [arcadeRoster.players, arcadeRoster.hostId, profileLoaded, postToIframe]);
+  }, [arcadeRoster.signature, arcadeRoster.players, arcadeRoster.hostId, profileLoaded, postToIframe]);
 
   const handleIframeLoad = () => {
     iframeReadyRef.current = true;
-    sendInitSession();
+    sendInitSessionOnce();
+  };
+
+  // Drag handlers for floating Webcam PiP window
+  const handlePipPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDraggingPip(true);
+    dragOriginRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pipOffset.x,
+      origY: pipOffset.y,
+    };
+  };
+
+  const handlePipPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    const dx = e.clientX - origin.startX;
+    const dy = e.clientY - origin.startY;
+    const bounds = stageAreaRef.current?.getBoundingClientRect();
+    const maxNegX = bounds ? -(bounds.width - 140) : -600;
+    const maxNegY = bounds ? -(bounds.height - 90) : -400;
+    setPipOffset({
+      x: Math.min(24, Math.max(maxNegX, origin.origX + dx)),
+      y: Math.min(24, Math.max(maxNegY, origin.origY + dy)),
+    });
+  };
+
+  const handlePipPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragOriginRef.current) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      dragOriginRef.current = null;
+      setIsDraggingPip(false);
+    }
   };
 
   return (
@@ -357,8 +485,8 @@ export function TafelArcadePanel({
         </div>
       </div>
 
-      {/* Embedded 3D TafelArcade Hub */}
-      <div className="relative flex-1 min-h-0 w-full bg-[#050814]">
+      {/* Embedded 3D TafelArcade Hub + Floating Webcam Picture-in-Picture */}
+      <div ref={stageAreaRef} className="relative flex-1 min-h-0 w-full bg-[#050814]">
         {!profileLoaded && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#050814]/85 backdrop-blur-sm">
             <div className="flex items-center gap-2.5 rounded-2xl border border-cyan-500/25 bg-[#0e1426] px-4 py-3 text-xs font-medium text-cyan-200 shadow-xl">
@@ -367,14 +495,70 @@ export function TafelArcadePanel({
             </div>
           </div>
         )}
+
         <iframe
           ref={iframeRef}
           src="./arcade/index.html"
           title="TafelArcade 3D Minigames"
           onLoad={handleIframeLoad}
           allow="pointer-lock; fullscreen; autoplay"
-          className="h-full w-full border-0 bg-[#050814]"
+          className={`h-full w-full border-0 bg-[#050814] ${
+            isDraggingPip ? "pointer-events-none" : ""
+          }`}
         />
+
+        {/* Floating Draggable Webcam PiP Overlay */}
+        {activeWebcamParticipants.length > 0 && (
+          <div
+            style={{ transform: `translate3d(${pipOffset.x}px, ${pipOffset.y}px, 0)` }}
+            className={`absolute bottom-3.5 right-3.5 z-30 select-none overflow-hidden rounded-2xl border border-white/15 bg-[#0d111d]/92 shadow-2xl shadow-black/70 backdrop-blur-md transition-shadow ${
+              pipCollapsed
+                ? "w-auto"
+                : activeWebcamParticipants.length === 1
+                  ? "w-56"
+                  : "w-72"
+            }`}
+          >
+            {/* Drag Handle & Collapse Header */}
+            <div
+              onPointerDown={handlePipPointerDown}
+              onPointerMove={handlePipPointerMove}
+              onPointerUp={handlePipPointerUp}
+              onPointerCancel={handlePipPointerUp}
+              className="flex cursor-grab active:cursor-grabbing items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                <GripHorizontal className="h-3.5 w-3.5 text-zinc-400" />
+                <Video className="h-3.5 w-3.5 text-cyan-400" />
+                <span>Cams ({activeWebcamParticipants.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPipCollapsed((v) => !v)}
+                title={pipCollapsed ? "Webcams einblenden" : "Webcams einklappen"}
+                className="rounded-md p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+              >
+                {pipCollapsed ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {!pipCollapsed && (
+              <div
+                className={`grid gap-1.5 p-1.5 ${
+                  activeWebcamParticipants.length === 1 ? "grid-cols-1" : "grid-cols-2"
+                }`}
+              >
+                {activeWebcamParticipants.slice(0, 4).map((p) => (
+                  <PipWebcamTile key={p.peerId} participant={p} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

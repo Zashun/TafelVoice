@@ -4,6 +4,7 @@ import type { IMinigame, MinigameContext } from '../../core/GameManager';
 import {
   defaultAppearanceForColor,
   defaultCosmetics,
+  smoothNetLerp,
   type AvatarAppearance,
   type EquippedCosmetics,
   type NetworkPacket,
@@ -1436,7 +1437,7 @@ export class FragileExpressGame implements IMinigame {
       this.ctx.bridge.sendPacket<FeInputPacket>(PKT_FE_INPUT, input);
     }
 
-    const t = Math.min(1, dt * 20);
+    const t = smoothNetLerp(dt, 0.28);
     if (this.carrierMesh) {
       this.carrierMesh.position.lerp(this.carrierTargetPos, t);
       this.carrierMesh.quaternion.slerp(this.carrierTargetQuat, t);

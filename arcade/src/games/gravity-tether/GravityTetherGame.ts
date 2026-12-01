@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
-import type { NetworkPacket, PlayerProfile } from '../../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket, type PlayerProfile } from '../../core/HostBridge';
 import {
   clearPhysicsWorld,
   createNameplateSprite,
@@ -1178,7 +1178,7 @@ export class GravityTetherGame implements IMinigame {
     }
 
     // Pure visual interpolation — zero local physics fighting
-    const t = Math.min(1, dt * 22);
+    const t = smoothNetLerp(dt, 0.28);
     for (const actor of this.actors) {
       actor.meshGroup.position.lerp(actor.targetPos, t);
       actor.coreMesh.quaternion.slerp(actor.targetQuat, t);

@@ -218,6 +218,7 @@ export class TafelRoomManager {
   sendArcadePacket(payload: unknown): void {
     const wrapped = { __tafelArcade: true, payload };
     for (const r of this.remotes.values()) {
+      if (r.peerId === this.status.selfPeerId) continue;
       if (r.dataConn?.open) {
         try {
           r.dataConn.send(wrapped);

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GameCatalogEntry, IMinigame, MinigameContext } from '../core/GameManager';
-import type { NetworkPacket, PlayerProfile } from '../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket, type PlayerProfile } from '../core/HostBridge';
 import { COSMETIC_ITEMS, type CosmeticSlot } from '../core/EconomyStore';
 import {
   animateAvatarRig,
@@ -81,7 +81,7 @@ const JUMP_VELOCITY = 8.2;
 const PORTAL_INTERACT_DIST = 3.6;
 const SHOP_POS = new THREE.Vector3(8.5, 0, 9.2);
 const SHOP_INTERACT_DIST = 4.0;
-const NPC_SPEECH_DIST = 5.2;
+const NPC_SPEECH_DIST = 6.5;
 
 export class LobbyScene implements IMinigame {
   public readonly id = 'lobby';
@@ -206,58 +206,75 @@ export class LobbyScene implements IMinigame {
 
   private createSpeechBubbleSprite(name: string, text: string, accent: string): THREE.Sprite {
     const canvas = document.createElement('canvas');
-    canvas.width = 640;
-    canvas.height = 200;
+    canvas.width = 1024;
+    canvas.height = 360;
     const c = canvas.getContext('2d')!;
-    c.clearRect(0, 0, 640, 200);
+    c.clearRect(0, 0, 1024, 360);
 
+    // High-contrast dark backdrop with glowing accent border
+    c.save();
+    c.shadowColor = accent;
+    c.shadowBlur = 18;
     c.beginPath();
-    c.roundRect(14, 14, 612, 152, 24);
-    c.fillStyle = 'rgba(8, 13, 30, 0.94)';
+    c.roundRect(22, 20, 980, 276, 36);
+    c.fillStyle = 'rgba(4, 8, 22, 0.96)';
     c.fill();
-    c.lineWidth = 4;
+    c.lineWidth = 7;
     c.strokeStyle = accent;
     c.stroke();
+    c.restore();
 
-    // Small tail triangle
+    // Subtle inner highlight stroke for extra crispness
     c.beginPath();
-    c.moveTo(300, 166);
-    c.lineTo(320, 192);
-    c.lineTo(340, 166);
+    c.roundRect(30, 28, 964, 260, 30);
+    c.lineWidth = 2;
+    c.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    c.stroke();
+
+    // Tail triangle
+    c.beginPath();
+    c.moveTo(478, 296);
+    c.lineTo(512, 344);
+    c.lineTo(546, 296);
     c.closePath();
     c.fillStyle = accent;
     c.fill();
 
     c.textAlign = 'left';
     c.textBaseline = 'top';
-    c.font = '800 22px "Segoe UI", system-ui, sans-serif';
+    c.font = '800 38px "Segoe UI", system-ui, sans-serif';
     c.fillStyle = accent;
-    c.fillText(name, 36, 28);
+    c.fillText(name, 56, 46);
 
-    // Word wrap tip text across up to 3 lines
-    c.font = '600 22px "Segoe UI", system-ui, sans-serif';
-    c.fillStyle = '#eef4ff';
+    // Accent divider line
+    c.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    c.fillRect(56, 98, 912, 2);
+
+    // Word wrap tip text across up to 3-4 crisp large lines
+    c.font = '700 36px "Segoe UI", system-ui, sans-serif';
+    c.fillStyle = '#f5f9ff';
     const words = text.split(' ');
     let line = '';
-    let y = 62;
+    let y = 118;
     for (const w of words) {
       const test = line ? `${line} ${w}` : w;
-      if (c.measureText(test).width > 560) {
-        c.fillText(line, 36, y);
+      if (c.measureText(test).width > 904) {
+        c.fillText(line, 56, y);
         line = w;
-        y += 30;
+        y += 48;
       } else {
         line = test;
       }
     }
-    if (line) c.fillText(line, 36, y);
+    if (line) c.fillText(line, 56, y);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     const sprite = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false })
     );
-    sprite.scale.set(5.4, 1.7, 1);
+    sprite.scale.set(9.4, 3.3, 1);
+    sprite.renderOrder = 20;
     sprite.visible = false;
     return sprite;
   }
@@ -921,7 +938,7 @@ export class LobbyScene implements IMinigame {
       rig.root.add(badge);
 
       const speechSprite = this.createSpeechBubbleSprite(`${def.name} · ${def.role}`, def.tip, def.accent);
-      speechSprite.position.set(0, 4.15, 0);
+      speechSprite.position.set(0, 5.1, 0);
       rig.root.add(speechSprite);
 
       this.ctx.scene.add(rig.root);
@@ -1411,11 +1428,12 @@ export class LobbyScene implements IMinigame {
 
     for (const avatar of this.avatars.values()) {
       if (avatar.id !== localId) {
-        avatar.group.position.lerp(avatar.targetPos, Math.min(1, dt * 12));
+        const netT = smoothNetLerp(dt, 0.28);
+        avatar.group.position.lerp(avatar.targetPos, netT);
         avatar.group.rotation.y = this.lerpAngle(
           avatar.group.rotation.y,
           avatar.targetRotY,
-          Math.min(1, dt * 12)
+          netT
         );
       }
       const distMoved = avatar.group.position.distanceTo(avatar.prevPos);

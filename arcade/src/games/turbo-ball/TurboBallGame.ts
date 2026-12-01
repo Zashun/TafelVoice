@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
-import type { NetworkPacket } from '../../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket } from '../../core/HostBridge';
 import {
   clearPhysicsWorld,
   createNameplateSprite,
@@ -1107,7 +1107,7 @@ export class TurboBallGame implements IMinigame {
       this.ctx.bridge.sendPacket<TbInputPacket>(PKT_TB_INPUT, inp);
     }
 
-    const t = Math.min(1, dt * 20);
+    const t = smoothNetLerp(dt, 0.28);
     for (const c of this.cars) {
       c.pos.lerp(c.targetPos, t);
       c.yaw = this.lerpAngle(c.yaw, c.targetYaw, t);

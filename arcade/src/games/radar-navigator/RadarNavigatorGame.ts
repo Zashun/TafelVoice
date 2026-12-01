@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
-import type { NetworkPacket } from '../../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket } from '../../core/HostBridge';
 
 interface ObstacleDef {
   id: number;
@@ -859,7 +859,7 @@ export class RadarNavigatorGame implements IMinigame {
           });
         }
       }
-      const t = Math.min(1, dt * 18);
+      const t = smoothNetLerp(dt, 0.28);
       this.shipX = THREE.MathUtils.lerp(this.shipX, this.targetX, t);
       this.shipZ = THREE.MathUtils.lerp(this.shipZ, this.targetZ, t);
       this.shipYaw = THREE.MathUtils.lerp(this.shipYaw, this.targetYaw, t);

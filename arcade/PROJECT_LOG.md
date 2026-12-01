@@ -177,6 +177,16 @@ Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + can
 - **Finaler Produktions-Build (`dist/`)**:
   - `tsc && vite build` fehlerfrei abgeschlossen; relative Pfade (`./`) in `dist/index.html` verifiziert für direkte `<iframe>`-Einbettung in **TafelVoice**.
 
+### Schritt 15: WebRTC-Sync-Stabilisierung, Anti-Jitter-Interpolation & große NPC-Sprechblasen
+- **Embedded-Sync & Reset-Fix (`src/core/HostBridge.ts`, `src/core/GameManager.ts`)**:
+  - Doppeltes `INIT_SESSION` auf derselben Session wird ignoriert; `PLAYERS_UPDATE` emittiert `onSessionChange` nur noch bei echten Roster-/Host-Änderungen (keine Mid-Game-Resets mehr durch Voice-Activity-/Stats-Re-Renders aus TafelVoice).
+  - `GameManager` sendet `CORE_REQUEST_SYNC` nur noch aus der Lobby und ignoriert redundante `CORE_SWITCH_SCENE`-Pakete für bereits laufende Szenen.
+  - Veraltete/out-of-order `*_STATE`-Pakete werden anhand ihres Timestamps verworfen.
+- **Anti-Jitter-Interpolation (`smoothNetLerp` in `HostBridge.ts` + alle 8 Spiele & `LobbyScene.ts`)**:
+  - Einheitliche frametime-unabhängige Interpolation (~`0.28` bei 60 FPS, geklemmt auf `0.18–0.35`) für alle Remote-Spieler, Bälle, Pucks, Meteoriten und Gegner beseitigt WebRTC-Zittern.
+- **Größere NPC-Sprechblasen (`src/hub/LobbyScene.ts`)**:
+  - Deutlich größere, kontrastreichere 3D-Sprechblasen (`1024×360` Canvas, `38px`/`36px` Schrift, Glow-Rahmen, `9.4 × 3.3` Sprite-Skala, `6.5 m` Auslöse-Distanz).
+
 ---
 
 ## `HostBridge` postMessage-Schnittstelle (für TafelVoice-Integration)

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
-import type { NetworkPacket, PlayerProfile } from '../../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket, type PlayerProfile } from '../../core/HostBridge';
 import { animateAvatarRig, buildAvatarRig, type AvatarRig } from '../../core/AvatarBuilder';
 import {
   createNameplateSprite,
@@ -2046,7 +2046,7 @@ export class NeonSwarmGame implements IMinigame {
       this.ctx.bridge.sendPacket<NsInputPacket>(PKT_NS_INPUT, inp);
     }
 
-    const t = Math.min(1, dt * 18);
+    const t = smoothNetLerp(dt, 0.28);
     for (const p of this.players) {
       p.x = THREE.MathUtils.lerp(p.x, p.targetX, t);
       p.z = THREE.MathUtils.lerp(p.z, p.targetZ, t);

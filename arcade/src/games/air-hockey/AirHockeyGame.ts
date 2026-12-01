@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
-import type { NetworkPacket } from '../../core/HostBridge';
+import { smoothNetLerp, type NetworkPacket } from '../../core/HostBridge';
 import { createNameplateSprite, createStarfield, disposeObject3D } from '../../core/ProceduralUtils';
 
 type SideId = 'south' | 'north';
@@ -862,7 +862,7 @@ export class AirHockeyGame implements IMinigame {
       this.ctx.bridge.sendPacket<AhInputPacket>(PKT_AH_INPUT, this.readLocalInput());
     }
 
-    const t = Math.min(1, dt * 24);
+    const t = smoothNetLerp(dt, 0.30);
     for (const m of this.mallets) {
       m.x = THREE.MathUtils.lerp(m.x, m.targetX, t);
       m.z = THREE.MathUtils.lerp(m.z, m.targetZ, t);
