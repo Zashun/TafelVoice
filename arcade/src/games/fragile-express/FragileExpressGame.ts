@@ -24,9 +24,18 @@ interface StagePadDef {
   isMoving?: boolean;
   moveAmp?: number;
   moveSpeed?: number;
-  isWindZone?: boolean;
-  windForce?: number;
+  isCrumbling?: boolean;
+  crumbleDelay?: number;
   isGoal?: boolean;
+}
+
+interface CrumblePadRuntime {
+  def: StagePadDef;
+  mesh: THREE.Group;
+  deckMat: THREE.MeshStandardMaterial;
+  body: CANNON.Body | null;
+  state: 'solid' | 'shaking' | 'gone';
+  timer: number;
 }
 
 interface PendulumDef {
@@ -123,6 +132,7 @@ interface FeStatePacket {
   }>;
   movingOffsets: number[];
   pendulumAngles: number[];
+  crumbleStates?: Array<{ s: number; r: number }>;
   breaks: number;
   elapsed: number;
   won: boolean;
@@ -157,37 +167,39 @@ const STAGES: StageDef[] = [
     pads: [
       { pos: [0, 0, 10], size: [11, 1.0, 9], color: '#00f0ff' },
       { pos: [0, 0.35, -1.5], size: [6.2, 0.9, 10.5], color: '#4da6ff' },
-      { pos: [0, 0.75, -13.0], size: [5.4, 0.9, 10.0], color: '#9d5cff' },
+      { pos: [0, 0.75, -13.0], size: [4.8, 0.9, 10.0], color: '#9d5cff' },
       { pos: [0, 0.85, -24.5], size: [11, 1.0, 9.5], color: '#00ff9d', isGoal: true },
     ],
     pendulums: [],
   },
   {
     stageNumber: 2,
-    title: 'Stage 2 · Windkanal-Passage',
+    title: 'Stage 2 · Kristall-Balance',
     cargoKind: 'crystals',
     cargoLabel: 'Kristall-Turm',
     pads: [
       { pos: [0, 0, 10], size: [11, 1.0, 9], color: '#00f0ff' },
-      { pos: [0, 0.1, -2.5], size: [9.2, 0.9, 11.5], color: '#00f0ff', isWindZone: true, windForce: 2.8 },
-      { pos: [0, 0.35, -15.5], size: [7.2, 0.9, 11.0], color: '#ff2e93', isMoving: true, moveAmp: 2.8, moveSpeed: 0.95 },
-      { pos: [0, 0.55, -28.0], size: [11, 1.0, 9.5], color: '#00ff9d', isGoal: true },
+      { pos: [0, 0.15, -1.5], size: [4.6, 0.9, 10.5], color: '#9d5cff' },
+      { pos: [0, 0.35, -13.5], size: [7.2, 0.9, 10.5], color: '#ff2e93', isMoving: true, moveAmp: 2.6, moveSpeed: 0.85 },
+      { pos: [0, 0.55, -25.0], size: [7.0, 0.9, 9.5], color: '#ffb800', isCrumbling: true, crumbleDelay: 2.8 },
+      { pos: [0, 0.65, -36.0], size: [11, 1.0, 9.5], color: '#00ff9d', isGoal: true },
     ],
     pendulums: [],
   },
   {
     stageNumber: 3,
-    title: 'Stage 3 · Reaktor-Schlucht',
+    title: 'Stage 3 · Zeitdruck-Passage',
     cargoKind: 'plasma-orb',
     cargoLabel: 'Instabiler Plasma-Kern',
     pads: [
       { pos: [0, 0, 10], size: [11, 1.0, 9], color: '#00f0ff' },
-      { pos: [0, 0.25, -2.2], size: [8.8, 0.9, 9.5], color: '#ffb800' },
-      { pos: [0, 0.45, -14.8], size: [9.0, 0.9, 11.5], color: '#00f0ff', isWindZone: true, windForce: 3.4 },
-      { pos: [0, 0.65, -28.0], size: [11, 1.0, 9.5], color: '#00ff9d', isGoal: true },
+      { pos: [0, 0.25, -1.8], size: [7.2, 0.9, 9.5], color: '#ffb800', isCrumbling: true, crumbleDelay: 2.6 },
+      { pos: [0, 0.45, -13.5], size: [6.8, 0.9, 10.5], color: '#ff2e93', isMoving: true, moveAmp: 2.4, moveSpeed: 0.95 },
+      { pos: [0, 0.60, -25.2], size: [7.0, 0.9, 9.5], color: '#ffb800', isCrumbling: true, crumbleDelay: 2.6 },
+      { pos: [0, 0.75, -36.5], size: [11, 1.0, 9.5], color: '#00ff9d', isGoal: true },
     ],
     pendulums: [
-      { pivot: [0, 7.6, -14.8], length: 5.4, bobRadius: 0.95, maxAngle: 0.65, speed: 1.45, phase: 0 },
+      { pivot: [0, 7.8, -13.5], length: 5.2, bobRadius: 0.85, maxAngle: 0.62, speed: 1.35, phase: 0 },
     ],
   },
   {
@@ -197,13 +209,13 @@ const STAGES: StageDef[] = [
     cargoLabel: 'Riesen-Stapel-Burger',
     pads: [
       { pos: [0, 0, 10], size: [11, 1.0, 9], color: '#00f0ff' },
-      { pos: [0, 0.35, -2.5], size: [7.0, 0.9, 11.0], color: '#ff2e93', isMoving: true, moveAmp: 3.0, moveSpeed: 1.05 },
-      { pos: [0, 0.55, -15.5], size: [9.2, 0.9, 12.0], color: '#00f0ff', isWindZone: true, windForce: 3.2 },
-      { pos: [0, 0.85, -29.0], size: [11, 1.0, 10.0], color: '#00ff9d', isGoal: true },
+      { pos: [0, 0.30, -2.0], size: [7.0, 0.9, 10.5], color: '#ff2e93', isMoving: true, moveAmp: 2.8, moveSpeed: 1.0 },
+      { pos: [0, 0.50, -13.8], size: [4.6, 0.9, 10.5], color: '#9d5cff' },
+      { pos: [0, 0.65, -25.5], size: [6.8, 0.9, 9.5], color: '#ffb800', isCrumbling: true, crumbleDelay: 2.5 },
+      { pos: [0, 0.85, -36.8], size: [11, 1.0, 10.0], color: '#00ff9d', isGoal: true },
     ],
     pendulums: [
-      { pivot: [0, 7.8, -13.0], length: 5.4, bobRadius: 0.9, maxAngle: 0.68, speed: 1.55, phase: 0 },
-      { pivot: [0, 7.8, -18.5], length: 5.4, bobRadius: 0.9, maxAngle: 0.68, speed: 1.55, phase: Math.PI },
+      { pivot: [0, 7.8, -13.8], length: 5.2, bobRadius: 0.85, maxAngle: 0.65, speed: 1.45, phase: 0 },
     ],
   },
 ];
@@ -228,6 +240,7 @@ export class FragileExpressGame implements IMinigame {
   private carrierSmoothPitch = 0;
 
   private movingPads: Array<{ def: StagePadDef; mesh: THREE.Group; body: CANNON.Body | null }> = [];
+  private crumblePads: CrumblePadRuntime[] = [];
   private pendulums: PendulumRuntime[] = [];
   private windParticles: THREE.Mesh[] = [];
   private goalRing: THREE.Mesh | null = null;
@@ -335,6 +348,7 @@ export class FragileExpressGame implements IMinigame {
     this.carrierBody = null;
     this.carrierMesh = null;
     this.movingPads = [];
+    this.crumblePads = [];
     this.pendulums = [];
     this.windParticles = [];
     this.goalRing = null;
@@ -400,23 +414,17 @@ export class FragileExpressGame implements IMinigame {
       edges.scale.set(1.003, 1.01, 1.003);
       group.add(edges);
 
-      if (pad.isWindZone) {
-        const streakGeo = new THREE.BoxGeometry(1.6, 0.08, 0.14);
-        const streakMat = new THREE.MeshBasicMaterial({
-          color: '#00f0ff',
-          transparent: true,
-          opacity: 0.65,
+      if (pad.isCrumbling) {
+        deckMat.emissive.set('#ffb800');
+        deckMat.emissiveIntensity = 0.16;
+        this.crumblePads.push({
+          def: pad,
+          mesh: group,
+          deckMat,
+          body,
+          state: 'solid',
+          timer: 0,
         });
-        for (let i = 0; i < 10; i++) {
-          const streak = new THREE.Mesh(streakGeo, streakMat);
-          streak.position.set(
-            (Math.random() - 0.5) * 9,
-            1.4 + Math.random() * 2.4,
-            pz + (Math.random() - 0.5) * (sz - 1)
-          );
-          this.stageRoot.add(streak);
-          this.windParticles.push(streak);
-        }
       }
 
       if (pad.isGoal) {
@@ -877,6 +885,12 @@ export class FragileExpressGame implements IMinigame {
   }
 
   private respawnCurrentStage(reason: string): void {
+    for (const cp of this.crumblePads) {
+      cp.state = 'solid';
+      cp.timer = 0;
+      if (cp.body) cp.body.collisionResponse = true;
+      this.applyCrumbleVisual(cp, 0);
+    }
     const spawn = this.getStageSpawnOrigin();
     const startY = spawn.y + CARRIER_HOLD_OFFSET_Y;
 
@@ -986,6 +1000,14 @@ export class FragileExpressGame implements IMinigame {
           this.pendulums[idx].pivotGroup.rotation.z = ang;
         }
       });
+      if (payload.crumbleStates) {
+        payload.crumbleStates.forEach((cs, idx) => {
+          const cp = this.crumblePads[idx];
+          if (!cp) return;
+          cp.state = cs.s === 2 ? 'gone' : cs.s === 1 ? 'shaking' : 'solid';
+          this.applyCrumbleVisual(cp, cs.r);
+        });
+      }
 
       this.breaks = payload.breaks;
       this.elapsed = payload.elapsed;
@@ -1040,10 +1062,34 @@ export class FragileExpressGame implements IMinigame {
         Math.abs(x - px) <= pad.size[0] / 2 + 0.55 &&
         Math.abs(z - pad.pos[2]) <= pad.size[2] / 2 + 0.55
       ) {
+        if (pad.isCrumbling) {
+          const cp = this.crumblePads.find((c) => c.def === pad);
+          if (cp && cp.state === 'gone') continue;
+        }
         return pad.pos[1] + pad.size[1] / 2;
       }
     }
     return null;
+  }
+
+  private applyCrumbleVisual(cp: CrumblePadRuntime, urgencyRatio: number): void {
+    if (cp.state === 'gone') {
+      cp.mesh.visible = false;
+      cp.mesh.position.set(cp.def.pos[0], cp.def.pos[1], cp.def.pos[2]);
+      return;
+    }
+    cp.mesh.visible = true;
+    if (cp.state === 'shaking') {
+      const blink = Math.sin(this.elapsed * (14 + urgencyRatio * 22)) > 0;
+      cp.deckMat.emissive.set(blink ? '#ff2e55' : '#ffb800');
+      cp.deckMat.emissiveIntensity = 0.35 + urgencyRatio * 0.65;
+      cp.mesh.position.x = cp.def.pos[0] + (Math.random() - 0.5) * 0.14 * urgencyRatio;
+      cp.mesh.position.y = cp.def.pos[1] - urgencyRatio * 0.12;
+    } else {
+      cp.deckMat.emissive.set('#ffb800');
+      cp.deckMat.emissiveIntensity = 0.16;
+      cp.mesh.position.set(cp.def.pos[0], cp.def.pos[1], cp.def.pos[2]);
+    }
   }
 
   private stepHostSimulation(dt: number): void {
@@ -1250,17 +1296,38 @@ export class FragileExpressGame implements IMinigame {
         );
       }
 
-      // Wind zone lateral gust
-      for (const pad of stage.pads) {
-        if (!pad.isWindZone) continue;
-        if (Math.abs(this.carrierBody.position.z - pad.pos[2]) < pad.size[2] / 2) {
-          const gust = (pad.windForce ?? 3.0) + Math.sin(this.elapsed * 2.4) * 1.1;
-          for (const piece of this.cargoPieces) {
-            if (piece.body) {
-              piece.body.applyForce(new CANNON.Vec3(gust, 0, 0), piece.body.position);
-            }
+      // Update crumbling / disappearing platforms (stepped on -> warn -> vanish -> respawn)
+      for (const cp of this.crumblePads) {
+        const pad = cp.def;
+        const someoneOn = this.players.some(
+          (p) =>
+            p.grounded &&
+            Math.abs(p.pos.x - pad.pos[0]) <= pad.size[0] / 2 + 0.55 &&
+            Math.abs(p.pos.z - pad.pos[2]) <= pad.size[2] / 2 + 0.55
+        );
+        if (cp.state === 'solid' && someoneOn) {
+          cp.state = 'shaking';
+          cp.timer = pad.crumbleDelay ?? 2.7;
+          this.ctx.sound.playWoodRumble(0.6);
+        } else if (cp.state === 'shaking') {
+          cp.timer -= fixedStep;
+          if (cp.timer <= 0) {
+            cp.state = 'gone';
+            cp.timer = 3.5;
+            if (cp.body) cp.body.collisionResponse = false;
+            this.ctx.sound.playSubDrop();
+          }
+        } else if (cp.state === 'gone') {
+          cp.timer -= fixedStep;
+          if (cp.timer <= 0) {
+            cp.state = 'solid';
+            cp.timer = 0;
+            if (cp.body) cp.body.collisionResponse = true;
           }
         }
+        const delay = pad.crumbleDelay ?? 2.7;
+        const ratio = cp.state === 'shaking' ? Math.max(0, Math.min(1, 1 - cp.timer / delay)) : 0;
+        this.applyCrumbleVisual(cp, ratio);
       }
 
       this.world.step(fixedStep);
@@ -1369,6 +1436,14 @@ export class FragileExpressGame implements IMinigame {
         })),
         movingOffsets,
         pendulumAngles,
+        crumbleStates: this.crumblePads.map((cp) => {
+          const delay = cp.def.crumbleDelay ?? 2.7;
+          const r = cp.state === 'shaking' ? Math.max(0, Math.min(1, 1 - cp.timer / delay)) : 0;
+          return {
+            s: cp.state === 'gone' ? 2 : cp.state === 'shaking' ? 1 : 0,
+            r: Math.round(r * 100) / 100,
+          };
+        }),
         breaks: this.breaks,
         elapsed: this.elapsed,
         won: this.won,

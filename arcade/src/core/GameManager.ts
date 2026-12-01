@@ -834,6 +834,9 @@ export class GameManager {
     };
 
     this.activeGame.init(context);
+    this.sound.setMusicMood(
+      sceneId === 'lobby' ? 'lobby' : sceneId === 'vault-raiders' ? 'rpg' : 'action'
+    );
     this.renderTopBar();
   }
 
@@ -992,8 +995,22 @@ export class GameManager {
             ${!inLobby && this.activeGame ? `<span class="ta-active-pill">${this.escapeHtml(this.activeGame.title)}</span>` : ''}
           </div>
           <div class="ta-topbar-actions">
-            <div class="ta-audio-controls" title="Audio-Lautstärke & Stummschalten">
-              <button class="ta-audio-mute" data-action="audio-mute" aria-label="Mute">
+            <div class="ta-audio-controls" title="Musik-Lautstärke & Stummschalten">
+              <button class="ta-audio-mute" data-action="music-mute" aria-label="Musik stummschalten">
+                ${this.sound.getSettings().musicMuted || this.sound.getSettings().musicVolume === 0 ? '🔇' : '🎵'}
+              </button>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value="${this.sound.getSettings().musicMuted ? 0 : this.sound.getSettings().musicVolume}"
+                data-action="music-volume"
+                aria-label="Musik-Lautstärke"
+              />
+            </div>
+            <div class="ta-audio-controls" title="Effekt-Lautstärke & Stummschalten">
+              <button class="ta-audio-mute" data-action="audio-mute" aria-label="Effekte stummschalten">
                 ${this.sound.getSettings().muted || this.sound.getSettings().volume === 0 ? '🔇' : '🔊'}
               </button>
               <input
@@ -1003,7 +1020,7 @@ export class GameManager {
                 step="0.05"
                 value="${this.sound.getSettings().muted ? 0 : this.sound.getSettings().volume}"
                 data-action="audio-volume"
-                aria-label="Lautstärke"
+                aria-label="Effekt-Lautstärke"
               />
             </div>
             ${
@@ -1037,6 +1054,21 @@ export class GameManager {
       editorBtn.addEventListener('click', () => {
         this.sound.playUiClick();
         this.openCharacterEditor(false);
+      });
+    }
+
+    const musicMuteBtn = this.topBarLayer.querySelector<HTMLButtonElement>('[data-action="music-mute"]');
+    if (musicMuteBtn) {
+      musicMuteBtn.addEventListener('click', () => {
+        this.sound.toggleMusicMute();
+        this.sound.playUiClick();
+      });
+    }
+
+    const musicVolSlider = this.topBarLayer.querySelector<HTMLInputElement>('[data-action="music-volume"]');
+    if (musicVolSlider) {
+      musicVolSlider.addEventListener('input', () => {
+        this.sound.setMusicVolume(parseFloat(musicVolSlider.value));
       });
     }
 

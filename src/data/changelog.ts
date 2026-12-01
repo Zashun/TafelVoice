@@ -15,9 +15,42 @@ export interface ChangelogRelease {
   items: ChangelogItem[];
 }
 
-export const CURRENT_APP_VERSION = "1.7.2";
+export const CURRENT_APP_VERSION = "1.7.3";
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "1.7.3",
+    date: "2026-12-01",
+    headline: "Adaptive Arcade-Musik, Turbo-Ball-Fahrwerk & Air-Hockey-Upgrade",
+    subtitle:
+      "Frische Synthwave-/Arcade-Hintergrundmusik mit eigenem Lautstärkeregler, dynamisches 4-Rad-Fahrwerk & 360°-Dash in Turbo Ball, messerscharfes Stick-to-Mouse in Air Hockey und faire neue Plattformen in Fragile Express.",
+    items: [
+      {
+        category: "feature",
+        title: "Neu: Adaptive Hintergrundmusik mit eigenem Regler",
+        description:
+          "Stimmungsvolle Synthwave-Musik in der Lobby, treibende Arcade-Beats in Action-Games und Dungeon-Synth in Vault Raiders — steuerbar über den neuen 🎵 Musik-Regler in der Topbar.",
+      },
+      {
+        category: "arcade",
+        title: "Turbo Ball: 4-Rad-Fahrwerk, Doppelsprung, 360°-Dash & 4-Gang-Sound",
+        description:
+          "Jedes Rad federt einzeln mit Kurvenneigung und Lenkeinschlag, Space+WASD in der Luft startet einen 360°-Flip-Dash, Autos bleiben nicht mehr aufeinander stecken und der Motorsound schaltet dynamisch durch 4 Gänge.",
+      },
+      {
+        category: "arcade",
+        title: "Neon Air Hockey: Stick-to-Mouse, Ecken-Bumper & neue Power-Ups",
+        description:
+          "Schläger klebt jetzt verzögerungsfrei an der Maus, 4 Pinball-Ecken-Bumper verhindern Feststecken und 3 neue Chaos-Power-Ups sorgen für Action (Bumper-Säulen, Breiteres Spielfeld, Mini-Gegner).",
+      },
+      {
+        category: "improvement",
+        title: "Fragile Express: Keine Windzonen mehr, neue Plattform-Vielfalt",
+        description:
+          "Die unfairen Windzonen wurden durch schmale Balance-Stege, bewegliche Plattformen und zeitgesteuerte Bröckel-Plattformen ersetzt.",
+      },
+    ],
+  },
   {
     version: "1.7.2",
     date: "2026-12-01",

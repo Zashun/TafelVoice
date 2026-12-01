@@ -25,7 +25,8 @@ interface BuggyActor {
   isBot: boolean;
   body: CANNON.Body | null;
   group: THREE.Group;
-  wheels: THREE.Mesh[];
+  bodyPivot: THREE.Group;
+  wheels: THREE.Mesh[]; // [FL, RL, FR, RR]
   flameMesh: THREE.Mesh;
   pos: THREE.Vector3;
   prevPos: THREE.Vector3;
@@ -35,6 +36,14 @@ interface BuggyActor {
   boost: number;
   boosting: boolean;
   jumpCooldown: number;
+  airJumpsLeft: number;
+  dashFlipTimer: number;
+  dashFlipAxisX: number;
+  dashFlipAxisZ: number;
+  wheelSuspY: [number, number, number, number];
+  wheelSuspVel: [number, number, number, number];
+  prevVelY: number;
+  steerVisual: number;
   lastJumpSeq: number;
   hasSynced: boolean;
 }
@@ -545,10 +554,13 @@ export class TurboBallGame implements IMinigame {
 
   private createBuggyMesh(team: TeamId, name: string, accent: string): {
     group: THREE.Group;
+    bodyPivot: THREE.Group;
     wheels: THREE.Mesh[];
     flameMesh: THREE.Mesh;
   } {
     const group = new THREE.Group();
+    const bodyPivot = new THREE.Group();
+    group.add(bodyPivot);
     const teamCol = team === 'blue' ? '#00b4ff' : '#ff7b00';
 
     // Sleek chassis
@@ -565,7 +577,7 @@ export class TurboBallGame implements IMinigame {
     );
     chassis.position.y = 0.58;
     chassis.castShadow = true;
-    group.add(chassis);
+    bodyPivot.add(chassis);
 
     // Cabin + racing stripe
     const cabin = new THREE.Mesh(
@@ -573,7 +585,7 @@ export class TurboBallGame implements IMinigame {
       new THREE.MeshStandardMaterial({ color: '#141e38', emissive: accent, emissiveIntensity: 0.5 })
     );
     cabin.position.set(0, 1.04, 0.1);
-    group.add(cabin);
+    bodyPivot.add(cabin);
 
     // Headlights (front = -Z) & Taillights (rear = +Z)
     const headMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
@@ -583,7 +595,7 @@ export class TurboBallGame implements IMinigame {
       hl.position.set(sx, 0.64, -1.49);
       const tl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.08), tailMat);
       tl.position.set(sx, 0.64, 1.49);
-      group.add(hl, tl);
+      bodyPivot.add(hl, tl);
     }
 
     // Rear spoiler
@@ -592,9 +604,9 @@ export class TurboBallGame implements IMinigame {
       new THREE.MeshStandardMaterial({ color: accent, emissive: accent, emissiveIntensity: 1.2 })
     );
     spoiler.position.set(0, 1.24, 1.28);
-    group.add(spoiler);
+    bodyPivot.add(spoiler);
 
-    // 4 Spinning Wheels
+    // 4 Individually-Suspended Spinning Wheels ([FL, RL, FR, RR])
     const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.34, 10);
     wheelGeo.rotateZ(Math.PI / 2);
     const wheelMat = new THREE.MeshStandardMaterial({ color: '#181e2c', roughness: 0.75 });
@@ -618,13 +630,13 @@ export class TurboBallGame implements IMinigame {
     );
     flameMesh.position.set(0, 0.56, 1.52);
     flameMesh.visible = false;
-    group.add(flameMesh);
+    bodyPivot.add(flameMesh);
 
     const tag = createNameplateSprite(name, teamCol, false);
-    tag.position.set(0, 2.4, 0);
+    tag.position.set(0, 2.5, 0);
     group.add(tag);
 
-    return { group, wheels, flameMesh };
+    return { group, bodyPivot, wheels, flameMesh };
   }
 
   private spawnCars(): void {
@@ -663,7 +675,7 @@ export class TurboBallGame implements IMinigame {
       const startZ = r.team === 'blue' ? 14 : -14;
       const startYaw = r.team === 'blue' ? 0 : Math.PI;
 
-      const { group, wheels, flameMesh } = this.createBuggyMesh(r.team, r.name, r.accent);
+      const { group, bodyPivot, wheels, flameMesh } = this.createBuggyMesh(r.team, r.name, r.accent);
       group.position.set(startX, 0.65, startZ);
       group.rotation.y = startYaw;
       this.ctx.scene.add(group);
@@ -690,6 +702,7 @@ export class TurboBallGame implements IMinigame {
         isBot: r.isBot,
         body,
         group,
+        bodyPivot,
         wheels,
         flameMesh,
         pos: new THREE.Vector3(startX, 0.65, startZ),
@@ -700,6 +713,14 @@ export class TurboBallGame implements IMinigame {
         boost: 100,
         boosting: false,
         jumpCooldown: 0,
+        airJumpsLeft: 1,
+        dashFlipTimer: 0,
+        dashFlipAxisX: 0,
+        dashFlipAxisZ: 0,
+        wheelSuspY: [0, 0, 0, 0],
+        wheelSuspVel: [0, 0, 0, 0],
+        prevVelY: 0,
+        steerVisual: 0,
         lastJumpSeq: 0,
         hasSynced: false,
       };
@@ -976,15 +997,54 @@ export class TurboBallGame implements IMinigame {
           car.body.velocity.x = fwdX * fwdVel + rightX * latVel;
           car.body.velocity.z = fwdZ * fwdVel + rightZ * latVel;
 
-          // Jump / Forward Flip
+          // Grounded check resets air double-jump / directional dash
+          const isGrounded = car.body.position.y <= 1.18 && Math.abs(car.body.velocity.y) < 3.5;
+          if (isGrounded) {
+            car.airJumpsLeft = 1;
+          }
+
+          // Jump, Double-Jump & 360° Directional Air-Dash (Dodge/Flip!)
           if (inp.jumpSeq > car.lastJumpSeq) {
             car.lastJumpSeq = inp.jumpSeq;
-            if (car.body.position.y <= 1.25 && car.jumpCooldown <= 0) {
-              car.body.velocity.y = 11.2;
-              car.body.velocity.x += fwdX * 6.0;
-              car.body.velocity.z += fwdZ * 6.0;
-              car.jumpCooldown = 0.6;
+            if (isGrounded && car.jumpCooldown <= 0) {
+              car.body.velocity.y = 11.0;
+              car.jumpCooldown = 0.16;
               this.ctx.sound.playJump();
+            } else if (!isGrounded && car.airJumpsLeft > 0 && car.jumpCooldown <= 0) {
+              car.airJumpsLeft = 0;
+              car.jumpCooldown = 0.25;
+              const hasDir = Math.abs(inp.throttle) > 0.1 || Math.abs(inp.steer) > 0.1;
+              if (hasDir) {
+                // 360° Directional Air-Dash relative to car facing!
+                const rawX = fwdX * inp.throttle + rightX * -inp.steer;
+                const rawZ = fwdZ * inp.throttle + rightZ * -inp.steer;
+                const dLen = Math.hypot(rawX, rawZ) || 1;
+                const dashX = rawX / dLen;
+                const dashZ = rawZ / dLen;
+                car.body.velocity.x = dashX * 22;
+                car.body.velocity.z = dashZ * 22;
+                car.body.velocity.y = Math.max(car.body.velocity.y * 0.35, 3.8);
+                car.dashFlipTimer = 0.42;
+                car.dashFlipAxisX = inp.throttle;
+                car.dashFlipAxisZ = inp.steer;
+                this.ctx.sound.playDashShockwave();
+                this.ctx.spawnParticleBurst(
+                  new THREE.Vector3(car.body.position.x, car.body.position.y, car.body.position.z),
+                  car.team === 'blue' ? '#00f0ff' : '#ffb800',
+                  14,
+                  8.5
+                );
+              } else {
+                // Clean vertical Double-Jump
+                car.body.velocity.y = 11.4;
+                this.ctx.sound.playJump();
+                this.ctx.spawnParticleBurst(
+                  new THREE.Vector3(car.body.position.x, car.body.position.y - 0.3, car.body.position.z),
+                  '#ffffff',
+                  10,
+                  5.5
+                );
+              }
             }
           }
 
@@ -1021,6 +1081,39 @@ export class TurboBallGame implements IMinigame {
               12,
               6.0
             );
+          }
+        }
+      }
+
+      // Anti-Stacking Separation: prevent cars from ever getting stuck on top of each other!
+      for (let i = 0; i < this.cars.length; i++) {
+        for (let j = i + 1; j < this.cars.length; j++) {
+          const a = this.cars[i].body;
+          const b = this.cars[j].body;
+          if (!a || !b) continue;
+          const dx = b.position.x - a.position.x;
+          const dy = b.position.y - a.position.y;
+          const dz = b.position.z - a.position.z;
+          const hDist = Math.hypot(dx, dz);
+          if (hDist < 2.45 && Math.abs(dy) > 0.3 && Math.abs(dy) < 2.2) {
+            const nx = hDist > 0.05 ? dx / hDist : 1;
+            const nz = hDist > 0.05 ? dz / hDist : 0;
+            const sep = 11.5;
+            if (dy > 0) {
+              // b is on top of a -> slide b off cleanly
+              b.velocity.x += nx * sep;
+              b.velocity.z += nz * sep;
+              b.velocity.y = Math.max(b.velocity.y, 4.5);
+              a.velocity.x -= nx * (sep * 0.4);
+              a.velocity.z -= nz * (sep * 0.4);
+            } else {
+              // a is on top of b -> slide a off cleanly
+              a.velocity.x -= nx * sep;
+              a.velocity.z -= nz * sep;
+              a.velocity.y = Math.max(a.velocity.y, 4.5);
+              b.velocity.x += nx * (sep * 0.4);
+              b.velocity.z += nz * (sep * 0.4);
+            }
           }
         }
       }
@@ -1235,13 +1328,93 @@ export class TurboBallGame implements IMinigame {
 
     const localId = this.ctx.bridge.getLocalPlayer().id;
     const localCar = this.carMap.get(localId);
+    let localSpeed = 0;
 
     for (const c of this.cars) {
       const dist = c.pos.distanceTo(c.prevPos);
-      c.prevPos.copy(c.pos);
-      for (const w of c.wheels) {
-        w.rotation.x -= dist * 1.8;
+      const speed = c.body
+        ? Math.hypot(c.body.velocity.x, c.body.velocity.z)
+        : dist / Math.max(0.001, dt);
+      const velY = c.body
+        ? c.body.velocity.y
+        : (c.pos.y - c.prevPos.y) / Math.max(0.001, dt);
+      if (c.id === localId) {
+        localSpeed = speed;
       }
+
+      // Compute acceleration squat, cornering body roll & landing compression per wheel!
+      const fwdX = -Math.sin(c.yaw);
+      const fwdZ = -Math.cos(c.yaw);
+      const moveX = c.pos.x - c.prevPos.x;
+      const moveZ = c.pos.z - c.prevPos.z;
+      const signedFwdSpeed = (moveX * fwdX + moveZ * fwdZ) / Math.max(0.001, dt);
+      const isAirborne = c.pos.y > 1.1;
+
+      const landingImpact = !isAirborne && c.prevVelY < -3.5 ? Math.min(0.32, -c.prevVelY * 0.025) : 0;
+      c.prevVelY = velY;
+
+      // Steer visual for front wheels & cornering roll
+      let desiredSteer = 0;
+      if (c.id === localId) {
+        if (this.ctx.input.isDown('KeyA') || this.ctx.input.isDown('ArrowLeft')) desiredSteer += 1;
+        if (this.ctx.input.isDown('KeyD') || this.ctx.input.isDown('ArrowRight')) desiredSteer -= 1;
+      }
+      c.steerVisual = THREE.MathUtils.lerp(c.steerVisual, desiredSteer, Math.min(1, dt * 14));
+
+      const squat = c.boosting ? 0.14 : signedFwdSpeed > 6 ? 0.06 : signedFwdSpeed < -4 ? -0.07 : 0;
+      const rollLoad = c.steerVisual * Math.min(1, speed / 18) * 0.14;
+
+      // Per-wheel spring-damper simulation ([0:FL, 1:RL, 2:FR, 3:RR])
+      const targetComp: [number, number, number, number] = isAirborne
+        ? [-0.14, -0.14, -0.14, -0.14]
+        : [
+            -squat - rollLoad + landingImpact, // FL
+            squat - rollLoad + landingImpact,  // RL
+            -squat + rollLoad + landingImpact, // FR
+            squat + rollLoad + landingImpact,  // RR
+          ];
+
+      for (let wi = 0; wi < 4; wi++) {
+        const springF = (targetComp[wi] - c.wheelSuspY[wi]) * 140;
+        const dampF = -c.wheelSuspVel[wi] * 14;
+        c.wheelSuspVel[wi] += (springF + dampF) * Math.min(0.033, dt);
+        c.wheelSuspY[wi] = THREE.MathUtils.clamp(
+          c.wheelSuspY[wi] + c.wheelSuspVel[wi] * Math.min(0.033, dt),
+          -0.22,
+          0.26
+        );
+        if (c.wheels[wi]) {
+          c.wheels[wi].rotation.x -= (signedFwdSpeed >= -0.2 ? 1 : -1) * dist * 1.9;
+          c.wheels[wi].position.y = 0.42 + c.wheelSuspY[wi] * 0.55;
+          // Steer front wheels (indices 0 = FL and 2 = FR)
+          if (wi === 0 || wi === 2) {
+            c.wheels[wi].rotation.y = c.steerVisual * 0.36;
+          }
+        }
+      }
+
+      // Apply 4-wheel suspension pitch, roll, bounce + 360° air-dash flip to bodyPivot!
+      const avgComp = (c.wheelSuspY[0] + c.wheelSuspY[1] + c.wheelSuspY[2] + c.wheelSuspY[3]) * 0.25;
+      const frontComp = (c.wheelSuspY[0] + c.wheelSuspY[2]) * 0.5;
+      const rearComp = (c.wheelSuspY[1] + c.wheelSuspY[3]) * 0.5;
+      const leftComp = (c.wheelSuspY[0] + c.wheelSuspY[1]) * 0.5;
+      const rightComp = (c.wheelSuspY[2] + c.wheelSuspY[3]) * 0.5;
+
+      let flipPitch = 0;
+      let flipRoll = 0;
+      if (c.dashFlipTimer > 0) {
+        c.dashFlipTimer = Math.max(0, c.dashFlipTimer - dt);
+        const progress = 1 - c.dashFlipTimer / 0.42;
+        const spin = progress * Math.PI * 2;
+        flipPitch = -c.dashFlipAxisX * spin;
+        flipRoll = c.dashFlipAxisZ * spin;
+      }
+
+      c.bodyPivot.position.y = -avgComp * 0.65;
+      c.bodyPivot.rotation.x = (rearComp - frontComp) * 0.65 + flipPitch;
+      c.bodyPivot.rotation.z = (leftComp - rightComp) * 0.75 + flipRoll;
+
+      c.prevPos.copy(c.pos);
 
       c.flameMesh.visible = c.boosting;
       if (c.boosting) {
@@ -1271,12 +1444,14 @@ export class TurboBallGame implements IMinigame {
       this.prevLocalBoosting = localCar.boosting;
       this.ctx.sound.setBoostHum(localCar.boosting && !this.wonTeam);
 
-      // Continuous speed-dependent engine sound + tire drift screech
-      const carSpeed = localCar.body
-        ? Math.hypot(localCar.body.velocity.x, localCar.body.velocity.z)
-        : localCar.pos.distanceTo(localCar.prevPos) / Math.max(0.001, dt);
-      const speedRatio = Math.min(1, carSpeed / 24);
-      this.ctx.sound.setCarEngine(speedRatio, !this.wonTeam);
+      // Truly dynamic multi-gear engine sound on BOTH Host & Client!
+      const speedRatio = Math.min(1, localSpeed / 24);
+      const throttleActive =
+        this.ctx.input.isDown('KeyW') ||
+        this.ctx.input.isDown('ArrowUp') ||
+        this.ctx.input.isDown('KeyS') ||
+        this.ctx.input.isDown('ArrowDown');
+      this.ctx.sound.setCarEngine(speedRatio, !this.wonTeam, throttleActive, localCar.boosting);
 
       const steerInput =
         (this.ctx.input.isDown('KeyA') || this.ctx.input.isDown('ArrowLeft') ? 1 : 0) +

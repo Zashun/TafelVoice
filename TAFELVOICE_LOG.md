@@ -4,9 +4,16 @@ Ressourcenschonende serverless Tauri v2 Desktop-App für Voice-Chat (48 kHz Opus
 
 ---
 
-## Aktueller Stand — Release `v1.7.2`
+## Aktueller Stand — Release `v1.7.3`
 
-### Neue Features & Fixes in `v1.7.2`
+### Neue Features & Gameplay-Upgrades in `v1.7.3`
+- **Adaptive Hintergrundmusik & eigener Musik-Regler (`arcade/src/core/SoundManager.ts`, `GameManager.ts`)**:
+  - Prozedurale Web-Audio-Synthwave-/Arcade-Musik (Lobby, Action, RPG) mit eigenem `🎵` Musik-Lautstärkeregler & Mute-Button getrennt von den Effekten in der Topbar.
+- **Fragile Express**: Windzonen komplett entfernt; stattdessen schmale Balance-Stege, bewegliche Plattformen und zeitgesteuerte Bröckel-Plattformen (mit Client-Sync).
+- **Turbo Ball**: Dynamisches 4-Rad-Federungs-Fahrwerk mit Lenkeinschlag & Kurvenneigung, Doppelsprung & 360°-Air-Dash (inkl. 3D-Flip), Anti-Stacking gegen Aufeinander-Steckenbleiben sowie echter dynamischer 4-Gang-Motorsound auf Host & Client.
+- **Neon Air Hockey**: Direktes „Stick-to-Mouse“-Gefühl (inkl. Client-Side Prediction), 4 Pinball-Ecken-Bumper sowie 3 neue Chaos-Power-Ups (*Bumper-Hindernisse*, *Breiteres Spielfeld*, *Mini-Gegner*).
+
+### Features & Fixes aus `v1.7.2`
 - **Globaler Multiplayer-Sound-Sync (`arcade/src/core/SoundManager.ts`, `arcade/src/main.ts`)**:
   - `SoundManager` ist direkt an `HostBridge` gekoppelt und synchronisiert alle Gameplay-Soundeffekte über gebatchte `PLAY_SOUND`-Pakete pro Frame (inkl. Sender- & Empfänger-Deduplizierung, damit nichts doppelt knallt) an alle Clients — in allen 8 Spielen.
 - **WebRTC-Rubberbanding-Fix & Backpressure (`src/lib/roomManager.ts`, alle 8 Spiele)**:

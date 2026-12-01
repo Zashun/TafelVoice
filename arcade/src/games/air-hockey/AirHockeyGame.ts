@@ -4,7 +4,14 @@ import { smoothNetLerp, type NetworkPacket } from '../../core/HostBridge';
 import { createNameplateSprite, createStarfield, disposeObject3D } from '../../core/ProceduralUtils';
 
 type SideId = 'south' | 'north';
-type PowerUpKind = 'multiball' | 'giant-mallet' | 'mini-goal' | 'super-speed';
+type PowerUpKind =
+  | 'multiball'
+  | 'giant-mallet'
+  | 'mini-goal'
+  | 'super-speed'
+  | 'obstacles'
+  | 'wide-arena'
+  | 'tiny-enemy';
 
 interface MalletActor {
   id: string;
@@ -75,6 +82,8 @@ interface AhStatePacket {
   };
   southGoalHalfW: number;
   northGoalHalfW: number;
+  currentHalfW?: number;
+  obstaclesActive?: boolean;
   scoreSouth: number;
   scoreNorth: number;
   wonSide: SideId | null;
@@ -98,7 +107,16 @@ const POWERUP_META: Record<PowerUpKind, { label: string; color: string }> = {
   'giant-mallet': { label: '🛡 RIESEN-SCHLÄGER!', color: '#a6ff00' },
   'mini-goal': { label: '🔒 MINI-TOR!', color: '#ffb800' },
   'super-speed': { label: '🔥 SUPER-SPEED-PUCK!', color: '#ff2e93' },
+  obstacles: { label: '🧱 BUMPER-HINDERNISSE!', color: '#9d5cff' },
+  'wide-arena': { label: '↔ BREITERES SPIELFELD!', color: '#00ff9d' },
+  'tiny-enemy': { label: '🔬 MINI-GEGNER!', color: '#ff5e3a' },
 };
+
+const MIDFIELD_OBSTACLES: Array<{ x: number; z: number; r: number }> = [
+  { x: -3.4, z: -1.8, r: 0.92 },
+  { x: 0, z: 0, r: 1.0 },
+  { x: 3.4, z: 1.8, r: 0.92 },
+];
 
 export class AirHockeyGame implements IMinigame {
   public readonly id = 'air-hockey';
@@ -118,6 +136,16 @@ export class AirHockeyGame implements IMinigame {
   private northGoalHalfW = DEFAULT_GOAL_HALF_W;
   private southMiniGoalTimer = 0;
   private northMiniGoalTimer = 0;
+
+  private currentHalfW = TABLE_HALF_W;
+  private wideArenaTimer = 0;
+  private obstaclesTimer = 0;
+  private obstaclesActive = false;
+
+  private tableSurfaceMesh: THREE.Mesh | null = null;
+  private sideWalls: THREE.Mesh[] = [];
+  private cornerBumpers: Array<{ sx: number; sz: number; mesh: THREE.Mesh }> = [];
+  private obstacleMeshes: THREE.Mesh[] = [];
   private southGoalBar!: THREE.Mesh;
   private northGoalBar!: THREE.Mesh;
 
@@ -216,6 +244,7 @@ export class AirHockeyGame implements IMinigame {
     );
     deck.position.y = -0.5;
     scene.add(deck);
+    this.tableSurfaceMesh = deck;
 
     // Center line & circle
     const lineMat = new THREE.MeshBasicMaterial({ color: '#00f0ff', transparent: true, opacity: 0.55 });
@@ -229,7 +258,10 @@ export class AirHockeyGame implements IMinigame {
     midCircle.position.y = 0.02;
     scene.add(midCircle);
 
-    // Glowing Side Bumpers
+    // Glowing Side Bumpers (tracked so wide-arena power-up expands them smoothly!)
+    this.sideWalls = [];
+    this.cornerBumpers = [];
+    this.obstacleMeshes = [];
     const sideMat = new THREE.MeshStandardMaterial({
       color: '#1b2b52',
       emissive: '#00f0ff',
@@ -239,6 +271,41 @@ export class AirHockeyGame implements IMinigame {
       const wall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, TABLE_HALF_L * 2 + 1.2), sideMat);
       wall.position.set(side * (TABLE_HALF_W + 0.3), 0.375, 0);
       scene.add(wall);
+      this.sideWalls.push(wall);
+    }
+
+    // 4 Glowing Corner Kick-Out Bumpers (prevents puck from ever getting stuck in corners!)
+    const cornerGeo = new THREE.CylinderGeometry(1.15, 1.22, 0.65, 16);
+    const cornerMat = new THREE.MeshStandardMaterial({
+      color: '#ffb800',
+      emissive: '#ff6a00',
+      emissiveIntensity: 1.2,
+      roughness: 0.25,
+      metalness: 0.6,
+    });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const mesh = new THREE.Mesh(cornerGeo, cornerMat);
+        mesh.position.set(sx * (TABLE_HALF_W - 0.55), 0.32, sz * (TABLE_HALF_L - 0.55));
+        scene.add(mesh);
+        this.cornerBumpers.push({ sx, sz, mesh });
+      }
+    }
+
+    // Midfield Obstacle Bumper Pillars (activated by 'obstacles' Power-Up)
+    const obsMat = new THREE.MeshStandardMaterial({
+      color: '#9d5cff',
+      emissive: '#9d5cff',
+      emissiveIntensity: 1.25,
+      roughness: 0.2,
+      metalness: 0.55,
+    });
+    for (const ob of MIDFIELD_OBSTACLES) {
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(ob.r, ob.r * 1.06, 0.75, 18), obsMat);
+      pillar.position.set(ob.x, 0.38, ob.z);
+      pillar.visible = false;
+      scene.add(pillar);
+      this.obstacleMeshes.push(pillar);
     }
 
     // End bumpers + glowing Goal mouth indicators
@@ -457,6 +524,19 @@ export class AirHockeyGame implements IMinigame {
       puck.superSpeedTimer = 7.0;
       puck.vx *= 1.55;
       puck.vz *= 1.55;
+    } else if (kind === 'obstacles') {
+      this.obstaclesTimer = 10.0;
+      this.obstaclesActive = true;
+    } else if (kind === 'wide-arena') {
+      this.wideArenaTimer = 10.0;
+    } else if (kind === 'tiny-enemy') {
+      const enemySide: SideId = puck.lastTouchSide === 'south' ? 'north' : 'south';
+      for (const m of this.mallets) {
+        if (m.side === enemySide) {
+          m.giantTimer = 9.0;
+          m.radius = MALLET_BASE_R * 0.62;
+        }
+      }
     }
 
     this.banner = POWERUP_META[kind].label;
@@ -542,6 +622,8 @@ export class AirHockeyGame implements IMinigame {
 
       this.southGoalHalfW = s.southGoalHalfW;
       this.northGoalHalfW = s.northGoalHalfW;
+      if (typeof s.currentHalfW === 'number') this.currentHalfW = s.currentHalfW;
+      if (typeof s.obstaclesActive === 'boolean') this.obstaclesActive = s.obstaclesActive;
       const prevWon = this.wonSide;
       const prevBanner = this.banner;
       this.scoreSouth = s.scoreSouth;
@@ -571,7 +653,7 @@ export class AirHockeyGame implements IMinigame {
     const localId = this.ctx.bridge.getLocalPlayer().id;
     const localInput = this.readLocalInput();
 
-    // Timers for mini-goal & giant mallet
+    // Timers for mini-goal, wide-arena & obstacles
     if (this.southMiniGoalTimer > 0) {
       this.southMiniGoalTimer -= dt;
       if (this.southMiniGoalTimer <= 0) this.southGoalHalfW = DEFAULT_GOAL_HALF_W;
@@ -580,14 +662,34 @@ export class AirHockeyGame implements IMinigame {
       this.northMiniGoalTimer -= dt;
       if (this.northMiniGoalTimer <= 0) this.northGoalHalfW = DEFAULT_GOAL_HALF_W;
     }
+    if (this.wideArenaTimer > 0) {
+      this.wideArenaTimer = Math.max(0, this.wideArenaTimer - dt);
+    }
+    const targetHalfW = this.wideArenaTimer > 0 ? TABLE_HALF_W * 1.38 : TABLE_HALF_W;
+    this.currentHalfW = THREE.MathUtils.lerp(this.currentHalfW, targetHalfW, Math.min(1, dt * 6));
+
+    if (this.obstaclesTimer > 0) {
+      this.obstaclesTimer -= dt;
+      if (this.obstaclesTimer <= 0) {
+        this.obstaclesActive = false;
+      }
+    }
 
     // Spawn Power-Up Orbs periodically in the center
     if (!this.wonSide && !this.orb.active) {
       this.orbSpawnTimer -= dt;
       if (this.orbSpawnTimer <= 0) {
-        const kinds: PowerUpKind[] = ['multiball', 'giant-mallet', 'mini-goal', 'super-speed'];
+        const kinds: PowerUpKind[] = [
+          'multiball',
+          'giant-mallet',
+          'mini-goal',
+          'super-speed',
+          'obstacles',
+          'wide-arena',
+          'tiny-enemy',
+        ];
         this.orb.kind = kinds[Math.floor(Math.random() * kinds.length)];
-        this.orb.x = (Math.random() - 0.5) * 9.5;
+        this.orb.x = (Math.random() - 0.5) * (this.currentHalfW * 1.1);
         this.orb.z = (Math.random() - 0.5) * 5.0;
         this.orb.active = true;
         this.orb.mesh.visible = true;
@@ -638,18 +740,28 @@ export class AirHockeyGame implements IMinigame {
           const inp = m.id === localId ? localInput : this.remoteInputs.get(m.id);
           if (inp) {
             if (inp.usePointer) {
-              m.x = THREE.MathUtils.lerp(m.x, inp.targetX, Math.min(1, dt * 24));
-              m.z = THREE.MathUtils.lerp(m.z, inp.targetZ, Math.min(1, dt * 24));
+              // Crisp "Stick to Mouse" with high speed cap (glued to cursor unless whipped ultra-fast)
+              const dx = inp.targetX - m.x;
+              const dz = inp.targetZ - m.z;
+              const dist = Math.hypot(dx, dz);
+              const maxStep = 48 * dt;
+              if (dist <= maxStep) {
+                m.x = inp.targetX;
+                m.z = inp.targetZ;
+              } else {
+                m.x += (dx / dist) * maxStep;
+                m.z += (dz / dist) * maxStep;
+              }
             } else {
-              m.x += inp.moveX * 16.5 * dt;
-              m.z += inp.moveZ * 16.5 * dt;
+              m.x += inp.moveX * 18.5 * dt;
+              m.z += inp.moveZ * 18.5 * dt;
             }
           }
         }
       }
 
-      // Clamp to own half
-      m.x = THREE.MathUtils.clamp(m.x, -TABLE_HALF_W + m.radius, TABLE_HALF_W - m.radius);
+      // Clamp to own half (respecting dynamic wide-arena width!)
+      m.x = THREE.MathUtils.clamp(m.x, -this.currentHalfW + m.radius, this.currentHalfW - m.radius);
       if (m.side === 'south') {
         m.z = THREE.MathUtils.clamp(m.z, m.radius + 0.2, TABLE_HALF_L - m.radius);
       } else {
@@ -678,20 +790,68 @@ export class AirHockeyGame implements IMinigame {
         p.vx *= drag;
         p.vz *= drag;
 
-        // Side bumper collisions (sound only when moving INTO bumper above speed threshold + 100ms debounce)
-        if (p.x - PUCK_RADIUS < -TABLE_HALF_W) {
+        // Side bumper collisions (uses dynamic currentHalfW for wide-arena power-up!)
+        if (p.x - PUCK_RADIUS < -this.currentHalfW) {
           const impact = -p.vx;
-          p.x = -TABLE_HALF_W + PUCK_RADIUS;
+          p.x = -this.currentHalfW + PUCK_RADIUS;
           if (p.vx < 0) p.vx = Math.abs(p.vx) * 0.96;
           if (this.canPlayHitSound(`${p.id}:wall_l`, impact)) {
             this.ctx.sound.playPuckHit(Math.min(0.8, impact / 22), -0.6);
           }
-        } else if (p.x + PUCK_RADIUS > TABLE_HALF_W) {
+        } else if (p.x + PUCK_RADIUS > this.currentHalfW) {
           const impact = p.vx;
-          p.x = TABLE_HALF_W - PUCK_RADIUS;
+          p.x = this.currentHalfW - PUCK_RADIUS;
           if (p.vx > 0) p.vx = -Math.abs(p.vx) * 0.96;
           if (this.canPlayHitSound(`${p.id}:wall_r`, impact)) {
             this.ctx.sound.playPuckHit(Math.min(0.8, impact / 22), 0.6);
+          }
+        }
+
+        // 4 Pinball Corner Bumpers: actively launch puck back out of corners!
+        for (const cb of this.cornerBumpers) {
+          const bx = cb.sx * (this.currentHalfW - 0.55);
+          const bz = cb.sz * (TABLE_HALF_L - 0.55);
+          const cdx = p.x - bx;
+          const cdz = p.z - bz;
+          const cdist = Math.hypot(cdx, cdz);
+          const minD = PUCK_RADIUS + 1.15;
+          if (cdist < minD && cdist > 0.001) {
+            const nx = cdx / cdist;
+            const nz = cdz / cdist;
+            p.x = bx + nx * minD;
+            p.z = bz + nz * minD;
+            const kickSpd = Math.max(16.5, Math.hypot(p.vx, p.vz) * 1.15);
+            p.vx = nx * kickSpd;
+            p.vz = nz * kickSpd;
+            if (this.canPlayHitSound(`${p.id}:corner_${cb.sx}_${cb.sz}`, kickSpd, 1.0)) {
+              this.ctx.sound.playPuckHit(0.9, cb.sx * 0.65);
+              this.ctx.addCameraShake(0.16, 0.12);
+              this.ctx.spawnParticleBurst(new THREE.Vector3(bx + nx * 1.1, 0.35, bz + nz * 1.1), '#ffb800', 10, 6.5);
+            }
+          }
+        }
+
+        // Midfield Obstacle Bumper Pillars (when 'obstacles' Power-Up is active)
+        if (this.obstaclesActive) {
+          for (let oi = 0; oi < MIDFIELD_OBSTACLES.length; oi++) {
+            const ob = MIDFIELD_OBSTACLES[oi];
+            const odx = p.x - ob.x;
+            const odz = p.z - ob.z;
+            const odist = Math.hypot(odx, odz);
+            const minD = PUCK_RADIUS + ob.r;
+            if (odist < minD && odist > 0.001) {
+              const nx = odx / odist;
+              const nz = odz / odist;
+              p.x = ob.x + nx * minD;
+              p.z = ob.z + nz * minD;
+              const spd = Math.max(13.5, Math.hypot(p.vx, p.vz) * 1.08);
+              p.vx = nx * spd;
+              p.vz = nz * spd;
+              if (this.canPlayHitSound(`${p.id}:obs_${oi}`, spd, 1.0)) {
+                this.ctx.sound.playPuckHit(0.85, THREE.MathUtils.clamp(ob.x / this.currentHalfW, -0.7, 0.7));
+                this.ctx.spawnParticleBurst(new THREE.Vector3(ob.x + nx * ob.r, 0.4, ob.z + nz * ob.r), '#9d5cff', 8, 5.5);
+              }
+            }
           }
         }
 
@@ -826,6 +986,8 @@ export class AirHockeyGame implements IMinigame {
         },
         southGoalHalfW: this.southGoalHalfW,
         northGoalHalfW: this.northGoalHalfW,
+        currentHalfW: Math.round(this.currentHalfW * 100) / 100,
+        obstaclesActive: this.obstaclesActive,
         scoreSouth: this.scoreSouth,
         scoreNorth: this.scoreNorth,
         wonSide: this.wonSide,
@@ -856,16 +1018,39 @@ export class AirHockeyGame implements IMinigame {
   }
 
   private stepClientSimulation(dt: number): void {
+    const localInput = this.readLocalInput();
     this.netTimer += dt;
     if (this.netTimer >= NET_SYNC_INTERVAL) {
       this.netTimer = 0;
-      this.ctx.bridge.sendPacket<AhInputPacket>(PKT_AH_INPUT, this.readLocalInput());
+      this.ctx.bridge.sendPacket<AhInputPacket>(PKT_AH_INPUT, localInput);
     }
 
+    const localId = this.ctx.bridge.getLocalPlayer().id;
     const t = smoothNetLerp(dt, 0.30);
     for (const m of this.mallets) {
-      m.x = THREE.MathUtils.lerp(m.x, m.targetX, t);
-      m.z = THREE.MathUtils.lerp(m.z, m.targetZ, t);
+      if (m.id === localId && !this.wonSide && localInput.usePointer) {
+        // Zero-lag client-side prediction: stick local mallet directly to mouse!
+        const dx = localInput.targetX - m.x;
+        const dz = localInput.targetZ - m.z;
+        const dist = Math.hypot(dx, dz);
+        const maxStep = 48 * dt;
+        if (dist <= maxStep) {
+          m.x = localInput.targetX;
+          m.z = localInput.targetZ;
+        } else {
+          m.x += (dx / dist) * maxStep;
+          m.z += (dz / dist) * maxStep;
+        }
+        m.x = THREE.MathUtils.clamp(m.x, -this.currentHalfW + m.radius, this.currentHalfW - m.radius);
+        if (m.side === 'south') {
+          m.z = THREE.MathUtils.clamp(m.z, m.radius + 0.2, TABLE_HALF_L - m.radius);
+        } else {
+          m.z = THREE.MathUtils.clamp(m.z, -TABLE_HALF_L + m.radius, -m.radius - 0.2);
+        }
+      } else {
+        m.x = THREE.MathUtils.lerp(m.x, m.targetX, t);
+        m.z = THREE.MathUtils.lerp(m.z, m.targetZ, t);
+      }
       m.mesh.position.set(m.x, 0, m.z);
     }
     for (const p of this.pucks.values()) {
@@ -881,6 +1066,24 @@ export class AirHockeyGame implements IMinigame {
       this.stepHostSimulation(dt);
     } else {
       this.stepClientSimulation(dt);
+    }
+
+    // Visual polish: dynamic wide-arena walls, corner bumpers, midfield obstacles, mallets & pucks
+    if (this.sideWalls.length === 2) {
+      this.sideWalls[0].position.x = -(this.currentHalfW + 0.3);
+      this.sideWalls[1].position.x = this.currentHalfW + 0.3;
+    }
+    for (const cb of this.cornerBumpers) {
+      cb.mesh.position.x = cb.sx * (this.currentHalfW - 0.55);
+    }
+    for (const om of this.obstacleMeshes) {
+      om.visible = this.obstaclesActive;
+      if (this.obstaclesActive) {
+        om.rotation.y += dt * 2.2;
+      }
+    }
+    if (this.tableSurfaceMesh) {
+      this.tableSurfaceMesh.scale.x = this.currentHalfW / TABLE_HALF_W;
     }
 
     // Visual polish: scale giant mallets, mini-goal bars, glowing power-up orb & super-speed pucks

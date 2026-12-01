@@ -1,6 +1,6 @@
 [package]
 name = "tafelvoice"
-version = "1.7.2"
+version = "1.7.3"
 description = "TafelVoice - Ressourcenschonende serverless Voice-, Webcam- & Screensharing-App"
 authors = ["TafelVoice"]
 edition = "2021"

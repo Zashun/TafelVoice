@@ -53,9 +53,13 @@ const SYNCED_GAMEPLAY_SOUNDS = [
 export type SyncedSoundName = (typeof SYNCED_GAMEPLAY_SOUNDS)[number];
 const SYNCED_SOUND_SET = new Set<string>(SYNCED_GAMEPLAY_SOUNDS);
 
+export type MusicMood = 'lobby' | 'action' | 'rpg';
+
 interface AudioSettings {
   volume: number;
   muted: boolean;
+  musicVolume: number;
+  musicMuted: boolean;
 }
 
 interface ContinuousLoop {
@@ -73,11 +77,21 @@ interface ContinuousLoop {
 export class SoundManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private musicFilter: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private volume = 0.7;
   private muted = false;
+  private musicVolume = 0.35;
+  private musicMuted = false;
+
+  // Procedural adaptive BGM sequencer
+  private musicMood: MusicMood = 'lobby';
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private boundUnlockAudio: () => void;
 
   // Continuous modulated loops (auto-stopped on scene switch)
   private tetherLoop: ContinuousLoop | null = null;
@@ -99,10 +113,18 @@ export class SoundManager {
   private lastLocalPlayAt = new Map<string, number>();
 
   constructor(bridge?: HostBridge) {
+    this.boundUnlockAudio = () => {
+      this.ensureContext();
+      this.startMusicSequencer();
+    };
     this.loadSettings();
     this.installSyncWrappers();
     if (bridge) {
       this.attachBridge(bridge);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerdown', this.boundUnlockAudio, { passive: true });
+      window.addEventListener('keydown', this.boundUnlockAudio, { passive: true });
     }
   }
 
@@ -219,6 +241,12 @@ export class SoundManager {
         if (typeof parsed.muted === 'boolean') {
           this.muted = parsed.muted;
         }
+        if (typeof parsed.musicVolume === 'number') {
+          this.musicVolume = Math.min(1, Math.max(0, parsed.musicVolume));
+        }
+        if (typeof parsed.musicMuted === 'boolean') {
+          this.musicMuted = parsed.musicMuted;
+        }
       }
     } catch {
       // ignore storage errors
@@ -229,7 +257,12 @@ export class SoundManager {
     try {
       window.localStorage.setItem(
         AUDIO_STORAGE_KEY,
-        JSON.stringify({ volume: this.volume, muted: this.muted })
+        JSON.stringify({
+          volume: this.volume,
+          muted: this.muted,
+          musicVolume: this.musicVolume,
+          musicMuted: this.musicMuted,
+        })
       );
     } catch {
       // ignore
@@ -237,7 +270,12 @@ export class SoundManager {
   }
 
   public getSettings(): AudioSettings {
-    return { volume: this.volume, muted: this.muted };
+    return {
+      volume: this.volume,
+      muted: this.muted,
+      musicVolume: this.musicVolume,
+      musicMuted: this.musicMuted,
+    };
   }
 
   public setVolume(v: number): void {
@@ -255,6 +293,38 @@ export class SoundManager {
     this.applyMasterGain();
     this.saveSettings();
     this.emitChange();
+  }
+
+  public setMusicVolume(v: number): void {
+    this.musicVolume = Math.min(1, Math.max(0, v));
+    if (this.musicVolume > 0 && this.musicMuted) {
+      this.musicMuted = false;
+    }
+    this.ensureContext();
+    this.applyMusicGain();
+    this.startMusicSequencer();
+    this.saveSettings();
+    this.emitChange();
+  }
+
+  public toggleMusicMute(): void {
+    this.musicMuted = !this.musicMuted;
+    this.ensureContext();
+    this.applyMusicGain();
+    if (!this.musicMuted) {
+      this.startMusicSequencer();
+    }
+    this.saveSettings();
+    this.emitChange();
+  }
+
+  public setMusicMood(mood: MusicMood): void {
+    if (this.musicMood === mood && this.musicTimer !== null) return;
+    this.musicMood = mood;
+    this.musicStep = 0;
+    if (this.ctx) {
+      this.startMusicSequencer();
+    }
   }
 
   public onChange(cb: (settings: AudioSettings) => void): () => void {
@@ -286,6 +356,16 @@ export class SoundManager {
         this.masterGain = this.ctx.createGain();
         this.applyMasterGain();
 
+        this.musicFilter = this.ctx.createBiquadFilter();
+        this.musicFilter.type = 'lowpass';
+        this.musicFilter.frequency.value = 2800;
+
+        this.musicGain = this.ctx.createGain();
+        this.applyMusicGain();
+
+        this.musicFilter.connect(this.musicGain);
+        this.musicGain.connect(this.ctx.destination);
+
         this.compressor.connect(this.masterGain);
         this.masterGain.connect(this.ctx.destination);
         this.noiseBuffer = this.createNoiseBuffer(this.ctx);
@@ -303,6 +383,144 @@ export class SoundManager {
     if (!this.masterGain || !this.ctx) return;
     const target = this.muted ? 0 : this.volume;
     this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
+  }
+
+  private applyMusicGain(): void {
+    if (!this.musicGain || !this.ctx) return;
+    const target = this.musicMuted ? 0 : this.musicVolume * 0.42;
+    this.musicGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.04);
+  }
+
+  private startMusicSequencer(): void {
+    if (typeof window === 'undefined') return;
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    const bpm = this.musicMood === 'action' ? 124 : this.musicMood === 'rpg' ? 110 : 104;
+    const stepMs = Math.round((60 / bpm / 4) * 1000); // 16th-note step
+    this.musicTimer = window.setInterval(() => {
+      this.tickMusicStep();
+    }, stepMs);
+  }
+
+  private stopMusicSequencer(): void {
+    if (this.musicTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private midiToHz(midi: number): number {
+    return 440 * Math.pow(2, (midi - 69) / 12);
+  }
+
+  private tickMusicStep(): void {
+    if (this.musicMuted || this.musicVolume <= 0.001) return;
+    if (!this.ctx || !this.musicFilter || this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    const step = this.musicStep % 64; // 4-bar loop (16 steps per bar)
+    const bar = Math.floor(step / 16);
+    const inBar = step % 16;
+    this.musicStep += 1;
+
+    // Chord progressions (MIDI root notes) & arpeggio intervals per mood
+    const isAction = this.musicMood === 'action';
+    const isRpg = this.musicMood === 'rpg';
+
+    const roots = isAction
+      ? [38, 34, 36, 33] // Dm - Bb - C - A
+      : isRpg
+        ? [40, 36, 38, 35] // Em - C - D - B
+        : [45, 41, 48, 43]; // Am - F - C - G (Chill Synthwave Lobby)
+
+    const root = roots[bar];
+
+    // 1. Warm Bassline (8th notes in action, syncopated pulse in lobby/rpg)
+    if (inBar % 2 === 0 && (isAction || inBar % 4 === 0 || inBar === 6 || inBar === 14)) {
+      const bassOsc = this.ctx.createOscillator();
+      const bassGain = this.ctx.createGain();
+      bassOsc.type = isAction ? 'sawtooth' : 'triangle';
+      const octaveBump = isAction && inBar % 4 === 2 ? 12 : 0;
+      bassOsc.frequency.setValueAtTime(this.midiToHz(root + octaveBump), now);
+      bassGain.gain.setValueAtTime(isAction ? 0.22 : 0.24, now);
+      bassGain.gain.exponentialRampToValueAtTime(0.001, now + (isAction ? 0.16 : 0.28));
+      bassOsc.connect(bassGain);
+      bassGain.connect(this.musicFilter);
+      bassOsc.start(now);
+      bassOsc.stop(now + 0.3);
+    }
+
+    // 2. Soft Pad Chord on beat 1 of each bar
+    if (inBar === 0) {
+      const chordOffsets = isAction ? [12, 15, 19] : isRpg ? [12, 15, 19, 24] : [12, 15, 19, 22];
+      for (const off of chordOffsets) {
+        const pad = this.ctx.createOscillator();
+        const pg = this.ctx.createGain();
+        pad.type = 'sine';
+        pad.frequency.setValueAtTime(this.midiToHz(root + off), now);
+        pg.gain.setValueAtTime(0.001, now);
+        pg.gain.linearRampToValueAtTime(0.055, now + 0.25);
+        pg.gain.exponentialRampToValueAtTime(0.001, now + 1.85);
+        pad.connect(pg);
+        pg.connect(this.musicFilter);
+        pad.start(now);
+        pad.stop(now + 1.9);
+      }
+    }
+
+    // 3. Melodic Arpeggio Lead
+    const arpPattern = isAction
+      ? [24, 27, 31, 36, 31, 27, 24, 29]
+      : isRpg
+        ? [24, 27, 31, 27, 34, 31, 27, 24]
+        : [24, 27, 31, 34, 31, 27, 31, 24];
+    if (inBar % 2 === 0 && (isAction || inBar !== 10)) {
+      const note = root + arpPattern[(inBar / 2) % arpPattern.length];
+      const lead = this.ctx.createOscillator();
+      const lg = this.ctx.createGain();
+      lead.type = isAction ? 'square' : 'triangle';
+      lead.frequency.setValueAtTime(this.midiToHz(note), now);
+      lg.gain.setValueAtTime(isAction ? 0.065 : 0.085, now);
+      lg.gain.exponentialRampToValueAtTime(0.001, now + (isAction ? 0.14 : 0.24));
+      lead.connect(lg);
+      lg.connect(this.musicFilter);
+      lead.start(now);
+      lead.stop(now + 0.26);
+    }
+
+    // 4. Kick Drum (4-on-the-floor in Action, subtle pulse in Lobby/RPG)
+    if (inBar % 4 === 0 && (isAction || inBar === 0 || inBar === 8)) {
+      const kick = this.ctx.createOscillator();
+      const kg = this.ctx.createGain();
+      kick.type = 'sine';
+      kick.frequency.setValueAtTime(isAction ? 135 : 105, now);
+      kick.frequency.exponentialRampToValueAtTime(38, now + 0.11);
+      kg.gain.setValueAtTime(isAction ? 0.34 : 0.18, now);
+      kg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+      kick.connect(kg);
+      kg.connect(this.musicFilter);
+      kick.start(now);
+      kick.stop(now + 0.14);
+    }
+
+    // 5. Crisp Closed Hi-Hat on off-beats
+    if (this.noiseBuffer && (inBar % 4 === 2 || (isAction && inBar % 2 === 1))) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 6500;
+      const hg = this.ctx.createGain();
+      hg.gain.setValueAtTime(isAction ? 0.055 : 0.028, now);
+      hg.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
+      src.connect(hp);
+      hp.connect(hg);
+      hg.connect(this.musicFilter);
+      src.start(now);
+      src.stop(now + 0.04);
+    }
   }
 
   private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -805,7 +1023,7 @@ export class SoundManager {
     loop.gain.gain.setTargetAtTime(0.14, now, 0.04);
   }
 
-  public setCarEngine(speedRatio: number, active: boolean): void {
+  public setCarEngine(speedRatio: number, active: boolean, throttleActive = false, boosting = false): void {
     const k = Math.max(0, Math.min(1, speedRatio));
     if (!active) {
       if (this.carEngineLoop && this.ctx) {
@@ -816,10 +1034,18 @@ export class SoundManager {
     const loop = this.ensureLoop('carEngine', 'sawtooth', 'triangle', 58, 116);
     if (!loop || !this.ctx) return;
     const now = this.ctx.currentTime;
-    loop.oscA.frequency.setTargetAtTime(52 + k * 92, now, 0.05);
-    loop.oscB.frequency.setTargetAtTime(104 + k * 184, now, 0.05);
-    loop.filter.frequency.setTargetAtTime(240 + k * 920, now, 0.06);
-    loop.gain.gain.setTargetAtTime(0.035 + k * 0.085, now, 0.06);
+
+    // 4-gear simulated RPM curve for truly dynamic engine pitch & rumble
+    const scaled = k * 3.6;
+    const gear = Math.min(3, Math.floor(scaled));
+    const gearFrac = scaled - gear;
+    const rpm = Math.min(1.15, 0.22 + gearFrac * 0.68 + gear * 0.09 + (throttleActive ? 0.14 : 0) + (boosting ? 0.22 : 0));
+
+    const baseFreq = 46 + rpm * 128;
+    loop.oscA.frequency.setTargetAtTime(baseFreq, now, 0.04);
+    loop.oscB.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.04);
+    loop.filter.frequency.setTargetAtTime(220 + rpm * 1250 + (boosting ? 450 : 0), now, 0.05);
+    loop.gain.gain.setTargetAtTime(0.04 + rpm * 0.095 + (throttleActive ? 0.025 : 0), now, 0.05);
   }
 
   public playTireDrift(): void {
@@ -1390,6 +1616,11 @@ export class SoundManager {
 
   public destroy(): void {
     this.stopAllLoops();
+    this.stopMusicSequencer();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerdown', this.boundUnlockAudio);
+      window.removeEventListener('keydown', this.boundUnlockAudio);
+    }
     if (this.batchFlushRaf !== null && typeof window !== 'undefined') {
       window.cancelAnimationFrame(this.batchFlushRaf);
       this.batchFlushRaf = null;

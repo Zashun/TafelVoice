@@ -205,6 +205,22 @@ Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + can
 - **Neon Swarm (`src/games/neon-swarm/NeonSwarmGame.ts`, `src/core/SoundManager.ts`)**:
   - Eigene, global synchronisierte Waffen-Sounds für alle 4 Waffen: `playSwarmBlaster`, `playSwarmBladeSlice`, `playSwarmLightning` und `playSwarmDroneShot`.
 
+### Schritt 17: Fragile Express Plattform-Vielfalt, Turbo Ball 4-Rad-Fahrwerk & 360°-Dash, Air Hockey Stick-to-Mouse/Bumper/Power-Ups & Adaptive Hintergrundmusik (`v1.7.3`)
+- **Fragile Express (`src/games/fragile-express/FragileExpressGame.ts`)**:
+  - Alle Windzonen & Windkräfte vollständig entfernt.
+  - Neue faire Plattform-Vielfalt über alle 4 Stages: schmale Balance-Stege (`4.6–4.8 m`), bewegliche Plattformen und verschwindende **Bröckel-Plattformen** (`isCrumbling`, blinken orange→rot, verschwinden nach ~2,5–2,8 s, respawnen nach 3,5 s, vollständig an Clients synchronisiert).
+- **Turbo Ball (`src/games/turbo-ball/TurboBallGame.ts`, `src/core/SoundManager.ts`)**:
+  - **Echter 4-Gang-Motorsound** (`setCarEngine`) inkl. Fix für Client-Geschwindigkeitsmessung, Drehzahl-Kurve, Gangwechsel und Gas-/Boost-Revving.
+  - **Anti-Stacking-Physik**: Autos bleiben beim Aufeinanderspringen nicht mehr stecken, sondern werden sauber seitlich getrennt.
+  - **Doppelsprung & 360°-Air-Dash**: `Space` in der Luft ohne Richtung = Doppelsprung; `Space` + `WASD` = 360°-Richtungs-Dash mit 3D-Flip-Animation, Partikeln & Schockwellen-Sound.
+  - **Dynamisches 4-Rad-Fahrwerk**: Alle 4 Räder (`FL`, `RL`, `FR`, `RR`) einzeln mit Feder-Dämpfer-Physik simuliert (Einknicken beim Landen, Heck-Squat beim Boosten, Seitenneigung in Kurven, sichtbarer Vorderrad-Lenkeinschlag).
+- **Neon Air Hockey (`src/games/air-hockey/AirHockeyGame.ts`)**:
+  - **Stick-to-Mouse-Steuerung**: Schläger klebt 1:1 an der Maus (hohes Geschwindigkeits-Cap `48 u/s`) inkl. Zero-Lag Client-Side Prediction für Nicht-Host-Spieler.
+  - **4 Pinball-Ecken-Bumper**: Leuchtende Bumper in allen 4 Ecken schießen den Puck aktiv zurück ins Spielfeld.
+  - **3 neue Chaos-Power-Ups** (jetzt 7 gesamt): `obstacles` (3 rotierende Mittelfeld-Bumper-Säulen), `wide-arena` (+38 % breiteres Spielfeld mit live mitwachsenden Banden) und `tiny-enemy` (schrumpft gegnerische Schläger).
+- **Adaptive Hintergrundmusik (`src/core/SoundManager.ts`, `src/core/GameManager.ts`)**:
+  - Prozedurale Web-Audio-Synthwave-/Arcade-Musik mit 3 automatischen Stimmungen (*Lobby*, *Action*, *RPG*) und eigenem **`🎵` Musik-Lautstärkeregler + Mute-Button** in der Topbar (getrennt von `🔊` Effekten, in `localStorage` gespeichert).
+
 ---
 
 ## `HostBridge` postMessage-Schnittstelle (für TafelVoice-Integration)
