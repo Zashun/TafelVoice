@@ -105,7 +105,7 @@ const TETHER_MAX_SAFE = 7.5;
 const TETHER_STIFFNESS = 42;
 const TETHER_DAMPING = 2.8;
 const CURVE_SEGMENTS = 18;
-const NET_SYNC_INTERVAL = 1 / 45; // 45 Hz state & input sync
+const NET_SYNC_INTERVAL = 1 / 25; // 25 Hz state & input sync
 
 const COURSE_PLATFORMS: PlatformDef[] = [
   {
@@ -930,14 +930,14 @@ export class GravityTetherGame implements IMinigame {
   }
 
   private isOnPlatform(body: CANNON.Body, def: PlatformDef): boolean {
-    const halfX = def.size[0] / 2;
-    const halfZ = def.size[2] / 2;
+    const halfX = def.size[0] / 2 + 0.6;
+    const halfZ = def.size[2] / 2 + 0.6;
     const topY = def.pos[1] + def.size[1] / 2;
     return (
       Math.abs(body.position.x - def.pos[0]) <= halfX &&
       Math.abs(body.position.z - def.pos[2]) <= halfZ &&
-      body.position.y >= topY &&
-      body.position.y <= topY + 3.0
+      body.position.y >= topY - 0.5 &&
+      body.position.y <= topY + 4.2
     );
   }
 
@@ -945,10 +945,13 @@ export class GravityTetherGame implements IMinigame {
     const diff = new CANNON.Vec3();
     const relVel = new CANNON.Vec3();
     const force = new CANNON.Vec3();
+    const MAX_TETHER_FORCE = 42;
 
     for (let i = 0; i < this.actors.length - 1; i++) {
-      const a = this.actors[i].body;
-      const b = this.actors[i + 1].body;
+      const actorA = this.actors[i];
+      const actorB = this.actors[i + 1];
+      const a = actorA.body;
+      const b = actorB.body;
       if (!a || !b) continue;
 
       b.position.vsub(a.position, diff);
@@ -958,18 +961,23 @@ export class GravityTetherGame implements IMinigame {
       const dir = diff.scale(1 / dist);
       const stretch = dist - TETHER_REST_LENGTH;
 
+      // Gentle, clamped spring pull so the tether never catapults players across the map
       const extraPull =
-        dist > TETHER_MAX_SAFE ? (dist - TETHER_MAX_SAFE) * 45 : 0;
-      const springMag = stretch * TETHER_STIFFNESS + extraPull;
+        dist > TETHER_MAX_SAFE ? Math.min(20, (dist - TETHER_MAX_SAFE) * 8) : 0;
+      const springMag = stretch * Math.min(TETHER_STIFFNESS, 14) + extraPull;
 
       b.velocity.vsub(a.velocity, relVel);
-      const dampingMag = relVel.dot(dir) * TETHER_DAMPING;
+      const dampingMag = relVel.dot(dir) * Math.min(TETHER_DAMPING, 4.5);
 
-      const totalMag = Math.max(0, springMag + dampingMag);
+      const totalMag = Math.min(MAX_TETHER_FORCE, Math.max(0, springMag + dampingMag));
       dir.scale(totalMag, force);
 
-      a.applyForce(force, a.position);
-      b.applyForce(force.scale(-1), b.position);
+      if (!actorA.anchored) {
+        a.applyForce(force, a.position);
+      }
+      if (!actorB.anchored) {
+        b.applyForce(force.scale(-1), b.position);
+      }
     }
   }
 
@@ -1021,8 +1029,12 @@ export class GravityTetherGame implements IMinigame {
         if (wantsAnchor !== actor.anchored) {
           actor.anchored = wantsAnchor;
           actor.body.mass = wantsAnchor ? ANCHOR_MASS : NORMAL_MASS;
+          actor.body.linearDamping = wantsAnchor ? 0.98 : 0.24;
+          actor.body.angularDamping = wantsAnchor ? 0.98 : 0.35;
           actor.body.updateMassProperties();
           if (wantsAnchor) {
+            actor.body.velocity.set(0, 0, 0);
+            actor.body.angularVelocity.set(0, 0, 0);
             this.ctx.sound.playAnchorLock();
             this.ctx.addCameraShake(0.18, 0.16);
             this.ctx.spawnParticleBurst(
@@ -1035,9 +1047,10 @@ export class GravityTetherGame implements IMinigame {
         }
 
         if (actor.anchored) {
-          actor.body.velocity.scale(0.62, actor.body.velocity);
-          actor.body.angularVelocity.scale(0.62, actor.body.angularVelocity);
-          actor.body.applyForce(new CANNON.Vec3(0, -210, 0), actor.body.position);
+          // Completely freeze horizontal & downhill drift while anchored on a platform
+          actor.body.velocity.set(0, Math.min(0, actor.body.velocity.y * 0.15), 0);
+          actor.body.angularVelocity.set(0, 0, 0);
+          actor.body.applyForce(new CANNON.Vec3(0, -180, 0), actor.body.position);
         } else if (!this.won) {
           const moveForce = actor.grounded ? 42 : 18;
           if (input.moveX !== 0 || input.moveZ !== 0) {
@@ -1077,6 +1090,15 @@ export class GravityTetherGame implements IMinigame {
 
       this.applyElasticTethers();
       this.world.step(fixedStep);
+
+      // Clamp maximum velocity to prevent any physics-spike catapulting
+      for (const actor of this.actors) {
+        if (!actor.body) continue;
+        const speed = actor.body.velocity.length();
+        if (speed > 18) {
+          actor.body.velocity.scale(18 / speed, actor.body.velocity);
+        }
+      }
     }
 
     // Sync visuals from physics bodies
@@ -1114,16 +1136,15 @@ export class GravityTetherGame implements IMinigame {
       }
 
       const goalPlatform = COURSE_PLATFORMS[COURSE_PLATFORMS.length - 1];
-      const allOnGoal = this.actors.every(
-        (a) => a.body && this.isOnPlatform(a.body, goalPlatform)
-      );
+      const livingActors = this.actors.filter((a) => a.body && a.body.position.y > -12);
+      const allOnGoal =
+        livingActors.length > 0 &&
+        livingActors.every((a) => a.body && this.isOnPlatform(a.body, goalPlatform));
       if (allOnGoal) {
-        this.goalHoldTime += dt;
-        if (this.goalHoldTime >= 1.4) {
-          this.triggerVictory();
-        }
+        this.goalHoldTime = 1.4;
+        this.triggerVictory();
       } else {
-        this.goalHoldTime = Math.max(0, this.goalHoldTime - dt * 1.5);
+        this.goalHoldTime = 0;
       }
     }
 
@@ -1188,6 +1209,21 @@ export class GravityTetherGame implements IMinigame {
   private triggerVictory(): void {
     this.won = true;
     this.ctx.sound.playStageFanfare();
+    this.ctx.addCameraShake(0.35, 0.3);
+    const goalPlatform = COURSE_PLATFORMS[COURSE_PLATFORMS.length - 1];
+    const gx = goalPlatform.pos[0];
+    const gy = goalPlatform.pos[1] + 2.2;
+    const gz = goalPlatform.pos[2];
+    const confettiColors = ['#00ff9d', '#ffb800', '#00f0ff', '#ff2e93'];
+    confettiColors.forEach((col, i) => {
+      this.ctx.spawnParticleBurst(
+        new THREE.Vector3(gx + (i - 1.5) * 1.4, gy, gz),
+        col,
+        22,
+        9.5
+      );
+    });
+    this.showBanner('★ ZIEL ERREICHT! +TafelCoins!', 4.0);
     this.finalScore = Math.max(
       100,
       Math.round(2500 - this.elapsed * 18 - this.falls * 220)

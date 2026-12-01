@@ -15,9 +15,42 @@ export interface ChangelogRelease {
   items: ChangelogItem[];
 }
 
-export const CURRENT_APP_VERSION = "1.7.1";
+export const CURRENT_APP_VERSION = "1.7.2";
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "1.7.2",
+    date: "2026-12-01",
+    headline: "Globaler Sound-Sync, Anti-Rubberbanding, großes PiP & Gameplay-Overhaul",
+    subtitle:
+      "Jeder Spieler hört jetzt alle Spielsounds, längere Runden laufen ohne WebRTC-Rubberbanding, das Arcade-Webcam-PiP ist frei vergrößerbar und 4 Minigames wurden massiv verbessert.",
+    items: [
+      {
+        category: "arcade",
+        title: "Globaler Multiplayer-Sound-Sync & Neon-Swarm-Waffensounds",
+        description:
+          "Alle 27 Gameplay-Soundeffekte werden gebatcht & dedupliziert an alle Spieler übertragen. Neon Swarm hat jetzt eigene, wuchtige Sounds für Plasma-Blaster, Orbit-Klingen, Kettenblitz & Drohne.",
+      },
+      {
+        category: "improvement",
+        title: "Kein WebRTC-Rubberbanding mehr & vergrößerbares Webcam-PiP",
+        description:
+          "Feste 22–25 Hz Tickrates mit kompakten Payloads und 64 KB DataChannel-Backpressure verhindern Puffer-Staus. Das Webcam-Overlay im Arcade-Modus nutzt jetzt das volle, frei skalierbare PiP-Fenster.",
+      },
+      {
+        category: "arcade",
+        title: "Turbo Ball: +55 % größeres Stadion, Motorsounds & Tor-Replay-Zoom",
+        description:
+          "Deutlich mehr Platz für Pässe & Dribblings, geschwindigkeitsabhängiger Motorsound & Reifenquietschen, riesige Neon-Schockwellen-Explosion sowie 3 s Slow-Motion-Zoom auf den Torschützen.",
+      },
+      {
+        category: "arcade",
+        title: "Fragile Express & Gravity Tether Physik-Fixes",
+        description:
+          "Kristall-Turm, Plasma-Kern & Riesen-Burger stehen dank tieferem Schwerpunkt und höherer Reibung deutlich stabiler. In Gravity Tether katapultiert das Seil nicht mehr, der Magnet-Anker hält bombenfest und das Ziel löst sofort aus.",
+      },
+    ],
+  },
   {
     version: "1.7.1",
     date: "2026-12-01",

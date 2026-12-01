@@ -272,7 +272,7 @@ const PKT_NS_RESTART = 'NS_RESTART';
 const ARENA_HALF = 32;
 const MATCH_SECONDS = 120;
 const LEVELUP_TIMEOUT_SEC = 15;
-const NET_SYNC_INTERVAL = 1 / 45;
+const NET_SYNC_INTERVAL = 1 / 22; // 22 Hz fixed tickrate to prevent WebRTC buffer buildup
 const MAX_DEBRIS_VOXELS = 180;
 const MAX_SPLATTERS = 70;
 
@@ -1635,6 +1635,7 @@ export class NeonSwarmGame implements IMinigame {
       if (p.fireTimer <= 0 && aimTarget) {
         p.fireTimer = p.fireInterval;
         p.blasterRecoil = 1;
+        this.ctx.sound.playSwarmBlaster();
         const baseAngle = Math.atan2(aimTarget.x - p.x, aimTarget.z - p.z);
           const count = p.projCount;
           const life = (p.weaponRange + 2.5) / p.projSpeed;
@@ -1671,6 +1672,7 @@ export class NeonSwarmGame implements IMinigame {
         p.bladeMeshes[i].rotation.y = this.elapsed * 12;
         for (const e of Array.from(this.enemies.values())) {
           if (e.hitFlash <= 0 && Math.hypot(e.x - bx, e.z - bz) < e.radius + 0.65) {
+            this.ctx.sound.playSwarmBladeSlice();
             this.damageEnemy(e, 22 * p.damageMult, true, p.id);
           }
         }
@@ -1704,7 +1706,7 @@ export class NeonSwarmGame implements IMinigame {
           }
           if (hitList.length > 0) {
             this.spawnLightningArc(pts);
-            this.ctx.sound.playPlasmaLaunch();
+            this.ctx.sound.playSwarmLightning();
             for (const target of hitList) {
               if (this.enemies.has(target.id)) this.damageEnemy(target, 26 * p.damageMult, true, p.id);
             }
@@ -1731,6 +1733,7 @@ export class NeonSwarmGame implements IMinigame {
           }
           if (near) {
             p.droneTimer = Math.max(0.22, 0.58 - p.droneLevel * 0.08);
+            this.ctx.sound.playSwarmDroneShot();
             const ang = Math.atan2(near.x - dx, near.z - dz);
             const pId = this.nextProjId++;
             const mesh = new THREE.Mesh(this.projGeo, this.projMat);
@@ -1971,44 +1974,45 @@ export class NeonSwarmGame implements IMinigame {
     if (this.netTimer < NET_SYNC_INTERVAL) return;
     this.netTimer = 0;
 
+    const r2 = (n: number) => Math.round(n * 100) / 100;
     const packet: NsStatePacket = {
       players: this.players.map((p) => ({
         id: p.id,
-        x: p.x,
-        z: p.z,
-        rotY: p.rotY,
-        hp: p.hp,
-        maxHp: p.maxHp,
+        x: r2(p.x),
+        z: r2(p.z),
+        rotY: r2(p.rotY),
+        hp: Math.round(p.hp),
+        maxHp: Math.round(p.maxHp),
         bladeCount: p.bladeCount,
         droneLevel: p.droneLevel,
       })),
       enemies: Array.from(this.enemies.values()).map((e) => ({
         id: e.id,
         kind: e.kind,
-        x: e.x,
-        z: e.z,
-        hp: e.hp,
-        maxHp: e.maxHp,
+        x: r2(e.x),
+        z: r2(e.z),
+        hp: Math.round(e.hp),
+        maxHp: Math.round(e.maxHp),
       })),
       projectiles: Array.from(this.projectiles.values()).map((pr) => ({
         id: pr.id,
-        x: pr.x,
-        z: pr.z,
+        x: r2(pr.x),
+        z: r2(pr.z),
       })),
       gems: Array.from(this.gems.values()).map((g) => ({
         id: g.id,
-        x: g.x,
-        z: g.z,
+        x: r2(g.x),
+        z: r2(g.z),
       })),
       barrelsActive: this.barrels.map((b) => b.active),
       teamLevel: this.teamLevel,
-      teamXp: this.teamXp,
-      xpToNext: this.xpToNext,
+      teamXp: Math.round(this.teamXp),
+      xpToNext: Math.round(this.xpToNext),
       kills: this.kills,
       combo: this.combo,
-      timeLeft: this.timeLeft,
+      timeLeft: r2(this.timeLeft),
       pausedForLevelUp: this.pausedForLevelUp,
-      levelUpCountdown: this.levelUpCountdown,
+      levelUpCountdown: r2(this.levelUpCountdown),
       status: this.status,
       score: this.finalScore,
       banner: this.banner,

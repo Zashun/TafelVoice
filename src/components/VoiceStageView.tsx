@@ -549,10 +549,13 @@ export function VoiceStageView({
         {arcadeOpen && (
           <TafelArcadePanel
             manager={manager}
+            callMeta={callMeta}
             snapshot={snapshot}
             myUserId={myUserId}
             minimized={arcadeMinimized}
             onToggleMinimize={() => setArcadeMinimized((v) => !v)}
+            onToggleMute={onToggleMute}
+            onLeaveCall={onLeaveCall}
             onClose={() => {
               setArcadeOpen(false);
               setArcadeMinimized(false);

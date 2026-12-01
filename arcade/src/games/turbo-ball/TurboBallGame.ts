@@ -71,19 +71,23 @@ interface TbStatePacket {
   timeLeft: number;
   wonTeam: TeamId | null;
   banner: string;
+  goalReplayTimer?: number;
+  goalScorerId?: string | null;
+  goalExplosionPos?: [number, number, number] | null;
+  goalExplosionColor?: string | null;
 }
 
 const PKT_TB_INPUT = 'TB_INPUT';
 const PKT_TB_STATE = 'TB_STATE';
 const PKT_TB_RESTART = 'TB_RESTART';
 
-const ARENA_HALF_W = 18;
-const ARENA_HALF_L = 26;
-const GOAL_HALF_W = 5.6;
-const BALL_RADIUS = 1.9;
+const ARENA_HALF_W = 28; // +55% larger stadium width
+const ARENA_HALF_L = 40; // +54% larger stadium length
+const GOAL_HALF_W = 7.2;
+const BALL_RADIUS = 2.0;
 const GOALS_TO_WIN = 3;
 const MATCH_DURATION = 150;
-const NET_SYNC_INTERVAL = 1 / 45;
+const NET_SYNC_INTERVAL = 1 / 25;
 
 export class TurboBallGame implements IMinigame {
   public readonly id = 'turbo-ball';
@@ -117,6 +121,15 @@ export class TurboBallGame implements IMinigame {
   private netTimer = 0;
   private hudTimer = 0;
   private kickSoundCooldown = 0;
+  private driftSoundCooldown = 0;
+  private lastTouchedByPlayerId: string | null = null;
+  private goalReplayTimer = 0;
+  private goalScorerId: string | null = null;
+  private goalExplosionPos: [number, number, number] | null = null;
+  private goalExplosionColor: string | null = null;
+  private shockwaveRing: THREE.Mesh | null = null;
+  private shockwaveAge = 0;
+  private lastClientReplayTriggered = false;
 
   private leftMouseDown = false;
   private ballCamEnabled = true;
@@ -469,14 +482,14 @@ export class TurboBallGame implements IMinigame {
       scene.add(postL, postR, bar, net, goalLight);
     }
 
-    // 6 Regenerating Boost Pads
+    // 6 Regenerating Boost Pads (scaled for the larger stadium)
     const padCoords: Array<[number, number]> = [
-      [-12.5, -16],
-      [12.5, -16],
-      [-13.5, 0],
-      [13.5, 0],
-      [-12.5, 16],
-      [12.5, 16],
+      [-20, -26],
+      [20, -26],
+      [-21.5, 0],
+      [21.5, 0],
+      [-20, 26],
+      [20, 26],
     ];
     const padBaseGeo = new THREE.CylinderGeometry(1.15, 1.3, 0.14, 8);
     const padBaseMat = new THREE.MeshStandardMaterial({ color: '#1b2747', roughness: 0.4 });
@@ -815,6 +828,19 @@ export class TurboBallGame implements IMinigame {
       this.timeLeft = s.timeLeft;
       this.wonTeam = s.wonTeam;
       this.banner = s.banner;
+      this.goalReplayTimer = s.goalReplayTimer ?? 0;
+      this.goalScorerId = s.goalScorerId ?? null;
+      if (this.goalReplayTimer > 0 && !this.lastClientReplayTriggered) {
+        this.lastClientReplayTriggered = true;
+        if (s.goalExplosionPos && s.goalExplosionColor) {
+          this.spawnGoalExplosionVisuals(
+            new THREE.Vector3(s.goalExplosionPos[0], s.goalExplosionPos[1], s.goalExplosionPos[2]),
+            s.goalExplosionColor
+          );
+        }
+      } else if (this.goalReplayTimer <= 0) {
+        this.lastClientReplayTriggered = false;
+      }
       if (this.wonTeam !== prevWon || this.banner !== prevBanner) this.renderHud();
     } else if (packet.type === PKT_TB_RESTART && !this.ctx.bridge.isHost()) {
       this.scoreBlue = 0;
@@ -843,13 +869,24 @@ export class TurboBallGame implements IMinigame {
     if (!this.world || !this.ballBody) return;
     if (this.kickSoundCooldown > 0) this.kickSoundCooldown -= dt;
 
+    const inSlowMoGoal = this.goalReplayTimer > 0;
     if (this.kickoffPause > 0) {
       this.kickoffPause -= dt;
-      if (this.kickoffPause <= 0) this.resetKickoff();
-      return;
+      this.goalReplayTimer = Math.max(0, this.goalReplayTimer - dt);
+      if (this.kickoffPause <= 0) {
+        this.goalReplayTimer = 0;
+        this.goalScorerId = null;
+        this.goalExplosionPos = null;
+        this.goalExplosionColor = null;
+        this.lastTouchedByPlayerId = null;
+        this.resetKickoff();
+        return;
+      }
     }
 
-    if (!this.wonTeam) {
+    const simDt = inSlowMoGoal ? dt * 0.25 : dt;
+
+    if (!this.wonTeam && !inSlowMoGoal) {
       this.timeLeft = Math.max(0, this.timeLeft - dt);
       if (this.timeLeft <= 0) {
         this.finishMatch(this.scoreBlue >= this.scoreOrange ? 'blue' : 'orange');
@@ -858,7 +895,7 @@ export class TurboBallGame implements IMinigame {
 
     for (const pad of this.boostPads) {
       if (pad.cooldown > 0) {
-        pad.cooldown = Math.max(0, pad.cooldown - dt);
+        pad.cooldown = Math.max(0, pad.cooldown - simDt);
         pad.orbMesh.visible = pad.cooldown <= 0;
       }
     }
@@ -867,7 +904,7 @@ export class TurboBallGame implements IMinigame {
     const localInput = this.readLocalInput();
 
     const fixedStep = 1 / 60;
-    this.physicsAcc += dt;
+    this.physicsAcc += simDt;
     let steps = 0;
 
     while (this.physicsAcc >= fixedStep && steps < 4) {
@@ -969,7 +1006,8 @@ export class TurboBallGame implements IMinigame {
         const bdz = this.ballBody.position.z - car.body.position.z;
         const dist = Math.hypot(bdx, bdy, bdz);
         if (dist < BALL_RADIUS + 1.5 && dist > 0.01) {
-          const kickPower = car.boosting ? 25 : 16;
+          this.lastTouchedByPlayerId = car.id;
+          const kickPower = car.boosting ? 28 : 18;
           this.ballBody.velocity.x += (bdx / dist) * kickPower * 0.45;
           this.ballBody.velocity.y += Math.max(2.6, (bdy / dist) * kickPower * 0.35);
           this.ballBody.velocity.z += (bdz / dist) * kickPower * 0.45;
@@ -1009,8 +1047,8 @@ export class TurboBallGame implements IMinigame {
       this.ballBody.quaternion.w
     );
 
-    // Goal detection!
-    if (!this.wonTeam) {
+    // Goal detection! (skip while already celebrating a goal)
+    if (!this.wonTeam && this.goalReplayTimer <= 0) {
       if (this.ballBody.position.z < -ARENA_HALF_L - 1.2 && Math.abs(this.ballBody.position.x) < GOAL_HALF_W) {
         this.scoreGoal('blue');
       } else if (this.ballBody.position.z > ARENA_HALF_L + 1.2 && Math.abs(this.ballBody.position.x) < GOAL_HALF_W) {
@@ -1018,62 +1056,121 @@ export class TurboBallGame implements IMinigame {
       }
     }
 
-    // Broadcast authoritative State (~45 Hz)
+    // Broadcast authoritative State (25 Hz)
     this.netTimer += dt;
     if (this.netTimer >= NET_SYNC_INTERVAL) {
       this.netTimer = 0;
+      const r2 = (n: number) => Math.round(n * 100) / 100;
       const packet: TbStatePacket = {
         cars: this.cars.map((c) => ({
           id: c.id,
-          px: c.pos.x,
-          py: c.pos.y,
-          pz: c.pos.z,
-          yaw: c.yaw,
-          boost: c.boost,
+          px: r2(c.pos.x),
+          py: r2(c.pos.y),
+          pz: r2(c.pos.z),
+          yaw: r2(c.yaw),
+          boost: Math.round(c.boost),
           boosting: c.boosting,
         })),
         ball: {
-          px: this.ballBody.position.x,
-          py: this.ballBody.position.y,
-          pz: this.ballBody.position.z,
-          qx: this.ballBody.quaternion.x,
-          qy: this.ballBody.quaternion.y,
-          qz: this.ballBody.quaternion.z,
-          qw: this.ballBody.quaternion.w,
+          px: r2(this.ballBody.position.x),
+          py: r2(this.ballBody.position.y),
+          pz: r2(this.ballBody.position.z),
+          qx: r2(this.ballBody.quaternion.x),
+          qy: r2(this.ballBody.quaternion.y),
+          qz: r2(this.ballBody.quaternion.z),
+          qw: r2(this.ballBody.quaternion.w),
         },
         padReady: this.boostPads.map((p) => p.cooldown <= 0),
         scoreBlue: this.scoreBlue,
         scoreOrange: this.scoreOrange,
-        timeLeft: this.timeLeft,
+        timeLeft: r2(this.timeLeft),
         wonTeam: this.wonTeam,
         banner: this.banner,
+        goalReplayTimer: r2(this.goalReplayTimer),
+        goalScorerId: this.goalScorerId,
+        goalExplosionPos: this.goalExplosionPos,
+        goalExplosionColor: this.goalExplosionColor,
       };
       this.ctx.bridge.sendPacket(PKT_TB_STATE, packet);
     }
+  }
+
+  private spawnGoalExplosionVisuals(pos: THREE.Vector3, color: string): void {
+    this.ctx.addCameraShake(1.15, 0.7);
+    this.ctx.spawnParticleBurst(pos, '#ffffff', 28, 14.0);
+    this.ctx.spawnParticleBurst(pos, color, 42, 18.0);
+    this.ctx.spawnParticleBurst(pos, '#ffd700', 26, 12.0);
+
+    if (this.shockwaveRing) {
+      this.ctx.scene.remove(this.shockwaveRing);
+      disposeObject3D(this.shockwaveRing);
+      this.shockwaveRing = null;
+    }
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.6, 0.28, 12, 36),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.95,
+      })
+    );
+    ring.position.copy(pos);
+    this.ctx.scene.add(ring);
+    this.shockwaveRing = ring;
+    this.shockwaveAge = 0;
   }
 
   private scoreGoal(scoringTeam: TeamId): void {
     if (scoringTeam === 'blue') this.scoreBlue += 1;
     else this.scoreOrange += 1;
 
+    const teamColor = scoringTeam === 'blue' ? '#00b4ff' : '#ff7b00';
+    const blastPos = this.ballMesh.position.clone();
+    this.goalExplosionPos = [
+      Math.round(blastPos.x * 100) / 100,
+      Math.round(blastPos.y * 100) / 100,
+      Math.round(blastPos.z * 100) / 100,
+    ];
+    this.goalExplosionColor = teamColor;
+
     this.ctx.sound.playGoalExplosion();
-    this.ctx.addCameraShake(0.9, 0.55);
-    this.ctx.spawnParticleBurst(
-      this.ballMesh.position,
-      scoringTeam === 'blue' ? '#00b4ff' : '#ff7b00',
-      32,
-      11.0
-    );
+    this.spawnGoalExplosionVisuals(blastPos, teamColor);
+
+    // Blast nearby cars outward from the goal explosion!
+    for (const c of this.cars) {
+      if (!c.body) continue;
+      const dx = c.body.position.x - blastPos.x;
+      const dz = c.body.position.z - blastPos.z;
+      const d = Math.max(2, Math.hypot(dx, dz));
+      const push = Math.min(26, 220 / d);
+      c.body.velocity.x += (dx / d) * push;
+      c.body.velocity.y += 7.5;
+      c.body.velocity.z += (dz / d) * push;
+    }
+
+    const scorer = this.lastTouchedByPlayerId
+      ? this.carMap.get(this.lastTouchedByPlayerId) ?? null
+      : null;
+    this.goalScorerId = scorer?.id ?? null;
 
     if (this.scoreBlue >= GOALS_TO_WIN || this.scoreOrange >= GOALS_TO_WIN) {
+      this.banner = scorer
+        ? `🏆 SIEG! TOR VON ${scorer.name.toUpperCase()}!`
+        : scoringTeam === 'blue'
+          ? '🏆 TEAM BLAU GEWINNT!'
+          : '🏆 TEAM ORANGE GEWINNT!';
       this.finishMatch(scoringTeam);
       return;
     }
 
-    this.banner =
-      scoringTeam === 'blue' ? '⚽ TOR FÜR TEAM BLAU!' : '⚽ TOR FÜR TEAM ORANGE!';
-    this.bannerTimer = 2.2;
-    this.kickoffPause = 2.1;
+    this.banner = scorer
+      ? `⚽ TOR VON ${scorer.name.toUpperCase()}!`
+      : scoringTeam === 'blue'
+        ? '⚽ TOR FÜR TEAM BLAU!'
+        : '⚽ TOR FÜR TEAM ORANGE!';
+    this.bannerTimer = 3.1;
+    this.goalReplayTimer = 3.0;
+    this.kickoffPause = 3.0;
     this.renderHud();
   }
 
@@ -1152,6 +1249,21 @@ export class TurboBallGame implements IMinigame {
       }
     }
 
+    if (this.shockwaveRing) {
+      this.shockwaveAge += dt;
+      const scale = 1 + this.shockwaveAge * 18;
+      this.shockwaveRing.scale.set(scale, scale, scale);
+      const mat = this.shockwaveRing.material as THREE.MeshBasicMaterial;
+      mat.opacity = Math.max(0, 0.95 - this.shockwaveAge * 0.7);
+      if (this.shockwaveAge > 1.4) {
+        this.ctx.scene.remove(this.shockwaveRing);
+        disposeObject3D(this.shockwaveRing);
+        this.shockwaveRing = null;
+      }
+    }
+
+    if (this.driftSoundCooldown > 0) this.driftSoundCooldown -= dt;
+
     if (localCar) {
       if (localCar.boosting && !this.prevLocalBoosting) {
         this.ctx.sound.playBoostBurst();
@@ -1159,38 +1271,71 @@ export class TurboBallGame implements IMinigame {
       this.prevLocalBoosting = localCar.boosting;
       this.ctx.sound.setBoostHum(localCar.boosting && !this.wonTeam);
 
-      // Chase Cam vs Ball Cam (toggleable with C or Right-Click)
-      const fwdX = -Math.sin(localCar.yaw);
-      const fwdZ = -Math.cos(localCar.yaw);
+      // Continuous speed-dependent engine sound + tire drift screech
+      const carSpeed = localCar.body
+        ? Math.hypot(localCar.body.velocity.x, localCar.body.velocity.z)
+        : localCar.pos.distanceTo(localCar.prevPos) / Math.max(0.001, dt);
+      const speedRatio = Math.min(1, carSpeed / 24);
+      this.ctx.sound.setCarEngine(speedRatio, !this.wonTeam);
 
-      if (this.ballCamEnabled) {
-        const toBall = new THREE.Vector3().subVectors(this.ballMesh.position, localCar.pos);
-        toBall.y = 0;
-        if (toBall.lengthSq() > 0.2) toBall.normalize();
-        else toBall.set(fwdX, 0, fwdZ);
+      const steerInput =
+        (this.ctx.input.isDown('KeyA') || this.ctx.input.isDown('ArrowLeft') ? 1 : 0) +
+        (this.ctx.input.isDown('KeyD') || this.ctx.input.isDown('ArrowRight') ? 1 : 0);
+      if (steerInput > 0 && speedRatio > 0.58 && this.driftSoundCooldown <= 0 && !this.wonTeam) {
+        this.driftSoundCooldown = 0.42;
+        this.ctx.sound.playTireDrift();
+      }
 
+      // Dynamic Goal Replay Slow-Motion Zoom directly onto the scorer's car!
+      const scorerCar =
+        this.goalReplayTimer > 0 && this.goalScorerId
+          ? this.carMap.get(this.goalScorerId) ?? null
+          : null;
+
+      if (scorerCar && this.goalReplayTimer > 0) {
+        const orbitAngle = (3.0 - this.goalReplayTimer) * 1.15 + scorerCar.yaw + 0.5;
+        const zoomDist = 6.2;
         const camPos = new THREE.Vector3(
-          localCar.pos.x - toBall.x * 10.8,
-          localCar.pos.y + 5.6,
-          localCar.pos.z - toBall.z * 10.8
+          scorerCar.pos.x + Math.sin(orbitAngle) * zoomDist,
+          scorerCar.pos.y + 3.2,
+          scorerCar.pos.z + Math.cos(orbitAngle) * zoomDist
         );
-        this.ctx.camera.position.lerp(camPos, Math.min(1, dt * 7));
-        const look = new THREE.Vector3()
-          .lerpVectors(localCar.pos, this.ballMesh.position, 0.62)
-          .add(new THREE.Vector3(0, 1.4, 0));
-        this.ctx.camera.lookAt(look);
+        this.ctx.camera.position.lerp(camPos, Math.min(1, dt * 6));
+        this.ctx.camera.lookAt(scorerCar.pos.x, scorerCar.pos.y + 1.0, scorerCar.pos.z);
       } else {
-        const camPos = new THREE.Vector3(
-          localCar.pos.x - fwdX * 10.2,
-          localCar.pos.y + 5.2,
-          localCar.pos.z - fwdZ * 10.2
-        );
-        this.ctx.camera.position.lerp(camPos, Math.min(1, dt * 8));
-        this.ctx.camera.lookAt(
-          localCar.pos.x + fwdX * 8,
-          localCar.pos.y + 1.4,
-          localCar.pos.z + fwdZ * 8
-        );
+        // Chase Cam vs Ball Cam (toggleable with C or Right-Click)
+        const fwdX = -Math.sin(localCar.yaw);
+        const fwdZ = -Math.cos(localCar.yaw);
+
+        if (this.ballCamEnabled) {
+          const toBall = new THREE.Vector3().subVectors(this.ballMesh.position, localCar.pos);
+          toBall.y = 0;
+          if (toBall.lengthSq() > 0.2) toBall.normalize();
+          else toBall.set(fwdX, 0, fwdZ);
+
+          const camPos = new THREE.Vector3(
+            localCar.pos.x - toBall.x * 11.4,
+            localCar.pos.y + 6.0,
+            localCar.pos.z - toBall.z * 11.4
+          );
+          this.ctx.camera.position.lerp(camPos, Math.min(1, dt * 7));
+          const look = new THREE.Vector3()
+            .lerpVectors(localCar.pos, this.ballMesh.position, 0.62)
+            .add(new THREE.Vector3(0, 1.4, 0));
+          this.ctx.camera.lookAt(look);
+        } else {
+          const camPos = new THREE.Vector3(
+            localCar.pos.x - fwdX * 10.8,
+            localCar.pos.y + 5.6,
+            localCar.pos.z - fwdZ * 10.8
+          );
+          this.ctx.camera.position.lerp(camPos, Math.min(1, dt * 8));
+          this.ctx.camera.lookAt(
+            localCar.pos.x + fwdX * 8,
+            localCar.pos.y + 1.4,
+            localCar.pos.z + fwdZ * 8
+          );
+        }
       }
     }
 

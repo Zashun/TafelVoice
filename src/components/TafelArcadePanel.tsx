@@ -1,18 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Cloud,
   Crown,
   Gamepad2,
-  GripHorizontal,
   Loader2,
-  MicOff,
   Minimize2,
   Sparkles,
   Users,
-  Video,
   X,
 } from "lucide-react";
 import {
@@ -24,13 +19,18 @@ import {
 } from "../lib/arcadeSync";
 import { RoomSnapshot, TafelRoomManager } from "../lib/roomManager";
 import { ParticipantState } from "../types/rtc";
+import { ActiveCallMeta } from "../types/social";
+import { CallPipOverlay } from "./CallPipOverlay";
 
 interface TafelArcadePanelProps {
   manager: TafelRoomManager;
+  callMeta: ActiveCallMeta;
   snapshot: RoomSnapshot;
   myUserId: string;
   minimized: boolean;
   onToggleMinimize: () => void;
+  onToggleMute: () => void;
+  onLeaveCall: () => void;
   onClose: () => void;
 }
 
@@ -39,54 +39,18 @@ function cleanDisplayName(raw: string): string {
   return base && base.length > 0 ? base : raw.trim() || "Spieler";
 }
 
-function PipWebcamTile({ participant }: { participant: ParticipantState }) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el || !participant.webcamStream) return;
-    if (el.srcObject !== participant.webcamStream) {
-      el.srcObject = participant.webcamStream;
-    }
-    el.play().catch(() => {});
-  }, [participant.webcamStream]);
-
-  return (
-    <div
-      className={`relative aspect-video overflow-hidden rounded-lg bg-[#090c14] border transition-colors ${
-        participant.isSpeaking
-          ? "border-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.45)]"
-          : "border-white/10"
-      }`}
-    >
-      <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        muted
-        className={`h-full w-full object-cover ${participant.isSelf ? "-scale-x-100" : ""}`}
-      />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2 py-1">
-        <span className="truncate text-[10px] font-semibold text-white drop-shadow">
-          {cleanDisplayName(participant.displayName)}
-          {participant.isSelf ? " (Du)" : ""}
-        </span>
-        {participant.isMuted && <MicOff className="h-3 w-3 shrink-0 text-rose-400" />}
-      </div>
-    </div>
-  );
-}
-
 export function TafelArcadePanel({
   manager,
+  callMeta,
   snapshot,
   myUserId,
   minimized,
   onToggleMinimize,
+  onToggleMute,
+  onLeaveCall,
   onClose,
 }: TafelArcadePanelProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const stageAreaRef = useRef<HTMLDivElement | null>(null);
   const iframeReadyRef = useRef(false);
   const sessionInitializedRef = useRef(false);
   const lastSentRosterSigRef = useRef<string>("");
@@ -97,17 +61,7 @@ export function TafelArcadePanel({
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [syncState, setSyncState] = useState<"loading" | "synced" | "saving">("loading");
   const [coinsDisplay, setCoinsDisplay] = useState<number | null>(null);
-
-  // Floating Webcam PiP state (draggable & minimizable)
-  const [pipCollapsed, setPipCollapsed] = useState(false);
-  const [pipOffset, setPipOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDraggingPip, setIsDraggingPip] = useState(false);
-  const dragOriginRef = useRef<{
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-  } | null>(null);
+  const [isInteractingWithPip, setIsInteractingWithPip] = useState(false);
 
   // Deterministic roster & single-host election (sorted alphabetically by participant ID)
   const arcadeRoster = useMemo(() => {
@@ -169,12 +123,6 @@ export function TafelArcadePanel({
 
   const rosterRef = useRef(arcadeRoster);
   rosterRef.current = arcadeRoster;
-
-  // Active webcam streams in the call (remote + local) for PiP overlay
-  const activeWebcamParticipants = useMemo(
-    () => snapshot.participants.filter((p) => Boolean(p.webcamStream)),
-    [snapshot.participants]
-  );
 
   const postToIframe = useCallback((type: string, payload?: unknown) => {
     const target = iframeRef.current?.contentWindow;
@@ -368,45 +316,6 @@ export function TafelArcadePanel({
     sendInitSessionOnce();
   };
 
-  // Drag handlers for floating Webcam PiP window
-  const handlePipPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button")) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDraggingPip(true);
-    dragOriginRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: pipOffset.x,
-      origY: pipOffset.y,
-    };
-  };
-
-  const handlePipPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const origin = dragOriginRef.current;
-    if (!origin) return;
-    const dx = e.clientX - origin.startX;
-    const dy = e.clientY - origin.startY;
-    const bounds = stageAreaRef.current?.getBoundingClientRect();
-    const maxNegX = bounds ? -(bounds.width - 140) : -600;
-    const maxNegY = bounds ? -(bounds.height - 90) : -400;
-    setPipOffset({
-      x: Math.min(24, Math.max(maxNegX, origin.origX + dx)),
-      y: Math.min(24, Math.max(maxNegY, origin.origY + dy)),
-    });
-  };
-
-  const handlePipPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragOriginRef.current) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      dragOriginRef.current = null;
-      setIsDraggingPip(false);
-    }
-  };
-
   return (
     <div
       className={
@@ -485,8 +394,8 @@ export function TafelArcadePanel({
         </div>
       </div>
 
-      {/* Embedded 3D TafelArcade Hub + Floating Webcam Picture-in-Picture */}
-      <div ref={stageAreaRef} className="relative flex-1 min-h-0 w-full bg-[#050814]">
+      {/* Embedded 3D TafelArcade Hub + Unified Resizable CallPipOverlay */}
+      <div className="relative flex-1 min-h-0 w-full bg-[#050814]">
         {!profileLoaded && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#050814]/85 backdrop-blur-sm">
             <div className="flex items-center gap-2.5 rounded-2xl border border-cyan-500/25 bg-[#0e1426] px-4 py-3 text-xs font-medium text-cyan-200 shadow-xl">
@@ -503,61 +412,19 @@ export function TafelArcadePanel({
           onLoad={handleIframeLoad}
           allow="pointer-lock; fullscreen; autoplay"
           className={`h-full w-full border-0 bg-[#050814] ${
-            isDraggingPip ? "pointer-events-none" : ""
+            isInteractingWithPip ? "pointer-events-none" : ""
           }`}
         />
 
-        {/* Floating Draggable Webcam PiP Overlay */}
-        {activeWebcamParticipants.length > 0 && (
-          <div
-            style={{ transform: `translate3d(${pipOffset.x}px, ${pipOffset.y}px, 0)` }}
-            className={`absolute bottom-3.5 right-3.5 z-30 select-none overflow-hidden rounded-2xl border border-white/15 bg-[#0d111d]/92 shadow-2xl shadow-black/70 backdrop-blur-md transition-shadow ${
-              pipCollapsed
-                ? "w-auto"
-                : activeWebcamParticipants.length === 1
-                  ? "w-56"
-                  : "w-72"
-            }`}
-          >
-            {/* Drag Handle & Collapse Header */}
-            <div
-              onPointerDown={handlePipPointerDown}
-              onPointerMove={handlePipPointerMove}
-              onPointerUp={handlePipPointerUp}
-              onPointerCancel={handlePipPointerUp}
-              className="flex cursor-grab active:cursor-grabbing items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5"
-            >
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
-                <GripHorizontal className="h-3.5 w-3.5 text-zinc-400" />
-                <Video className="h-3.5 w-3.5 text-cyan-400" />
-                <span>Cams ({activeWebcamParticipants.length})</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPipCollapsed((v) => !v)}
-                title={pipCollapsed ? "Webcams einblenden" : "Webcams einklappen"}
-                className="rounded-md p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
-              >
-                {pipCollapsed ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </div>
-
-            {!pipCollapsed && (
-              <div
-                className={`grid gap-1.5 p-1.5 ${
-                  activeWebcamParticipants.length === 1 ? "grid-cols-1" : "grid-cols-2"
-                }`}
-              >
-                {activeWebcamParticipants.slice(0, 4).map((p) => (
-                  <PipWebcamTile key={p.peerId} participant={p} />
-                ))}
-              </div>
-            )}
-          </div>
+        {!minimized && (
+          <CallPipOverlay
+            callMeta={callMeta}
+            snapshot={snapshot}
+            onReturnToCall={onToggleMinimize}
+            onToggleMute={onToggleMute}
+            onLeaveCall={onLeaveCall}
+            onInteractionChange={setIsInteractingWithPip}
+          />
         )}
       </div>
     </div>

@@ -469,7 +469,7 @@ const PKT_VR_LOOT_PICKUP = 'VR_LOOT_PICKUP';
 const PKT_VR_SKILL_VFX = 'VR_SKILL_VFX';
 const PKT_VR_DAMAGE_POPUP = 'VR_DAMAGE_POPUP';
 
-const NET_SYNC_INTERVAL = 1 / 40;
+const NET_SYNC_INTERVAL = 1 / 22; // 22 Hz fixed tickrate to prevent WebRTC buffer buildup
 
 export class VaultRaidersGame implements IMinigame {
   public readonly id = 'vault-raiders';
@@ -2499,6 +2499,7 @@ export class VaultRaidersGame implements IMinigame {
     if (this.netTimer < NET_SYNC_INTERVAL) return;
     this.netTimer = 0;
 
+    const r2 = (n: number) => Math.round(n * 100) / 100;
     const packet: VrStatePacket = {
       mode: this.mode,
       missionId: this.activeLayout?.missionId ?? '',
@@ -2508,52 +2509,61 @@ export class VaultRaidersGame implements IMinigame {
       heroes: this.heroes.map((h) => ({
         id: h.id,
         heroClass: h.heroClass,
-        x: h.x,
-        y: h.y,
-        z: h.z,
-        rotY: h.rotY,
-        hp: h.hp,
-        maxHp: h.maxHp,
-        stamina: h.stamina,
+        x: r2(h.x),
+        y: r2(h.y),
+        z: r2(h.z),
+        rotY: r2(h.rotY),
+        hp: Math.round(h.hp),
+        maxHp: Math.round(h.maxHp),
+        stamina: r2(h.stamina),
         ammo: h.ammo,
-        reloadTimer: h.reloadTimer,
+        reloadTimer: r2(h.reloadTimer),
         shieldUp: h.shieldUp,
-        swordSwingTimer: h.swordSwingTimer,
-        muzzleFlashTimer: h.muzzleFlashTimer,
-        skillCds: [...h.skillCds] as [number, number, number, number],
-        damageDealt: h.damageDealt,
-        healingDone: h.healingDone,
+        swordSwingTimer: r2(h.swordSwingTimer),
+        muzzleFlashTimer: r2(h.muzzleFlashTimer),
+        skillCds: [
+          r2(h.skillCds[0]),
+          r2(h.skillCds[1]),
+          r2(h.skillCds[2]),
+          r2(h.skillCds[3]),
+        ],
+        damageDealt: Math.round(h.damageDealt),
+        healingDone: Math.round(h.healingDone),
         kills: h.kills,
       })),
       enemies: Array.from(this.enemies.values()).map((e) => ({
         id: e.id,
         kind: e.kind,
-        x: e.x,
-        z: e.z,
-        hp: e.hp,
-        maxHp: e.maxHp,
+        x: r2(e.x),
+        z: r2(e.z),
+        hp: Math.round(e.hp),
+        maxHp: Math.round(e.maxHp),
         shieldActive: e.shieldPhaseTimer > 0,
       })),
       projectiles: Array.from(this.projectiles.values()).map((p) => ({
         id: p.id,
-        x: p.x,
-        z: p.z,
+        x: r2(p.x),
+        z: r2(p.z),
         color: p.color,
       })),
       zones: Array.from(this.zones.values()).map((z) => ({
         id: z.id,
         kind: z.kind,
-        x: z.x,
-        z: z.z,
-        radius: z.radius,
+        x: r2(z.x),
+        z: r2(z.z),
+        radius: r2(z.radius),
       })),
-      turrets: Array.from(this.turrets.values()).map((t) => ({ id: t.id, x: t.x, z: t.z })),
+      turrets: Array.from(this.turrets.values()).map((t) => ({
+        id: t.id,
+        x: r2(t.x),
+        z: r2(t.z),
+      })),
       loots: Array.from(this.floorLoots.values()).map((l) => ({
         id: l.id,
         kind: l.kind,
         amount: l.amount,
-        x: l.x,
-        z: l.z,
+        x: r2(l.x),
+        z: r2(l.z),
       })),
       chestsOpened: this.chests.map((c) => c.opened),
       gatesOpen: [...this.gatesOpen],

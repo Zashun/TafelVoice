@@ -124,7 +124,7 @@ const WALK_SPEED = 7.8;
 const JUMP_VEL = 9.6;
 const RADIAL_GRAVITY = -24;
 const BEAM_RANGE = 13.5;
-const NET_SYNC_INTERVAL = 1 / 45;
+const NET_SYNC_INTERVAL = 1 / 25;
 const TOTAL_WAVES = 3;
 
 const WAVE_CONFIGS = [

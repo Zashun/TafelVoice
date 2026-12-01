@@ -1,4 +1,57 @@
+import type { HostBridge } from './HostBridge';
+
 const AUDIO_STORAGE_KEY = 'tafelarcade_audio_v1';
+const PKT_PLAY_SOUND = 'PLAY_SOUND';
+
+export interface SoundBroadcastEvent {
+  name: SyncedSoundName;
+  args?: Array<number | boolean | string>;
+  vol?: number;
+  pitch?: number;
+  pos?: [number, number, number];
+}
+
+export interface PlaySoundBatchPacket {
+  events: SoundBroadcastEvent[];
+}
+
+const SYNCED_GAMEPLAY_SOUNDS = [
+  'playJump',
+  'playAnchorLock',
+  'playSubDrop',
+  'playSonarPing',
+  'playHullCrash',
+  'playWoodRumble',
+  'playCargoShatter',
+  'playStageFanfare',
+  'playPlasmaLaunch',
+  'playMeteorExplosion',
+  'playBoostBurst',
+  'playTireDrift',
+  'playBallKick',
+  'playGoalExplosion',
+  'playPuckHit',
+  'playPowerUp',
+  'playSwarmHit',
+  'playSwarmPop',
+  'playSwarmBlaster',
+  'playSwarmBladeSlice',
+  'playSwarmLightning',
+  'playSwarmDroneShot',
+  'playXpPling',
+  'playBossHorn',
+  'playBossKillBoom',
+  'playDashShockwave',
+  'playSwordSwing',
+  'playShieldBlock',
+  'playRifleShot',
+  'playReload',
+  'playHealBeam',
+  'playForgeUpgrade',
+] as const;
+
+export type SyncedSoundName = (typeof SYNCED_GAMEPLAY_SOUNDS)[number];
+const SYNCED_SOUND_SET = new Set<string>(SYNCED_GAMEPLAY_SOUNDS);
 
 interface AudioSettings {
   volume: number;
@@ -31,11 +84,128 @@ export class SoundManager {
   private engineLoop: ContinuousLoop | null = null;
   private tractorLoop: ContinuousLoop | null = null;
   private boostLoop: ContinuousLoop | null = null;
+  private carEngineLoop: ContinuousLoop | null = null;
 
   private listeners = new Set<(settings: AudioSettings) => void>();
 
-  constructor() {
+  // Global multiplayer sound sync (batched & deduplicated per frame)
+  private bridge: HostBridge | null = null;
+  private unsubBridgePacket: (() => void) | null = null;
+  private isReplayingRemote = false;
+  private dispatchDepth = 0;
+  private pendingBatch: SoundBroadcastEvent[] = [];
+  private pendingKeys = new Set<string>();
+  private batchFlushRaf: number | null = null;
+  private lastLocalPlayAt = new Map<string, number>();
+
+  constructor(bridge?: HostBridge) {
     this.loadSettings();
+    this.installSyncWrappers();
+    if (bridge) {
+      this.attachBridge(bridge);
+    }
+  }
+
+  public attachBridge(bridge: HostBridge): void {
+    this.unsubBridgePacket?.();
+    this.bridge = bridge;
+    this.unsubBridgePacket = bridge.onPacket((packet) => {
+      if (packet.type !== PKT_PLAY_SOUND) return;
+      this.handleRemoteSoundPacket(packet.payload);
+    });
+  }
+
+  private installSyncWrappers(): void {
+    const self = this as unknown as Record<string, (...args: unknown[]) => void>;
+    for (const name of SYNCED_GAMEPLAY_SOUNDS) {
+      const original = self[name]?.bind(this);
+      if (!original) continue;
+      self[name] = (...args: unknown[]) => {
+        const isTopLevel = this.dispatchDepth === 0;
+        const nowMs = performance.now();
+        if (isTopLevel) {
+          this.lastLocalPlayAt.set(name, nowMs);
+          if (!this.isReplayingRemote && this.bridge && this.bridge.isHost()) {
+            this.queueSoundBroadcast(name, args);
+          }
+        }
+        this.dispatchDepth += 1;
+        try {
+          original(...args);
+        } finally {
+          this.dispatchDepth -= 1;
+        }
+      };
+    }
+  }
+
+  private queueSoundBroadcast(name: SyncedSoundName, rawArgs: unknown[]): void {
+    const cleanArgs: Array<number | boolean | string> = [];
+    for (const a of rawArgs) {
+      if (typeof a === 'number' && Number.isFinite(a)) {
+        cleanArgs.push(Math.round(a * 100) / 100);
+      } else if (typeof a === 'boolean' || typeof a === 'string') {
+        cleanArgs.push(a);
+      }
+    }
+    const dedupKey = cleanArgs.length > 0 ? `${name}:${cleanArgs.join(',')}` : name;
+    if (this.pendingKeys.has(dedupKey)) return;
+    this.pendingKeys.add(dedupKey);
+    this.pendingBatch.push(cleanArgs.length > 0 ? { name, args: cleanArgs } : { name });
+
+    if (this.batchFlushRaf === null && typeof window !== 'undefined') {
+      this.batchFlushRaf = window.requestAnimationFrame(() => {
+        this.batchFlushRaf = null;
+        this.flushSoundBatch();
+      });
+    }
+  }
+
+  private flushSoundBatch(): void {
+    if (!this.bridge || this.pendingBatch.length === 0) {
+      this.pendingBatch = [];
+      this.pendingKeys.clear();
+      return;
+    }
+    const events = this.pendingBatch.splice(0, 12);
+    this.pendingBatch = [];
+    this.pendingKeys.clear();
+    this.bridge.sendPacket<PlaySoundBatchPacket>(PKT_PLAY_SOUND, { events });
+  }
+
+  private handleRemoteSoundPacket(payload: unknown): void {
+    if (!payload || typeof payload !== 'object') return;
+    const raw = payload as Partial<PlaySoundBatchPacket> & Partial<SoundBroadcastEvent>;
+    const list: SoundBroadcastEvent[] = Array.isArray(raw.events)
+      ? raw.events
+      : raw.name
+        ? [raw as SoundBroadcastEvent]
+        : [];
+    if (list.length === 0) return;
+
+    const self = this as unknown as Record<string, (...args: unknown[]) => void>;
+    const nowMs = performance.now();
+    const seenInPacket = new Set<string>();
+
+    this.isReplayingRemote = true;
+    try {
+      for (const ev of list) {
+        if (!ev || typeof ev.name !== 'string' || !SYNCED_SOUND_SET.has(ev.name)) continue;
+        if (seenInPacket.has(ev.name)) continue;
+        seenInPacket.add(ev.name);
+
+        // Skip if this exact sound already played locally within the last 40ms (prevents double-boom)
+        const lastAt = this.lastLocalPlayAt.get(ev.name) ?? 0;
+        if (nowMs - lastAt < 40) continue;
+
+        const fn = self[ev.name];
+        if (typeof fn === 'function') {
+          fn(...(Array.isArray(ev.args) ? ev.args : []));
+        }
+      }
+    } finally {
+      this.isReplayingRemote = false;
+    }
   }
 
   private loadSettings(): void {
@@ -635,8 +805,46 @@ export class SoundManager {
     loop.gain.gain.setTargetAtTime(0.14, now, 0.04);
   }
 
+  public setCarEngine(speedRatio: number, active: boolean): void {
+    const k = Math.max(0, Math.min(1, speedRatio));
+    if (!active) {
+      if (this.carEngineLoop && this.ctx) {
+        this.carEngineLoop.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
+      }
+      return;
+    }
+    const loop = this.ensureLoop('carEngine', 'sawtooth', 'triangle', 58, 116);
+    if (!loop || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    loop.oscA.frequency.setTargetAtTime(52 + k * 92, now, 0.05);
+    loop.oscB.frequency.setTargetAtTime(104 + k * 184, now, 0.05);
+    loop.filter.frequency.setTargetAtTime(240 + k * 920, now, 0.06);
+    loop.gain.gain.setTargetAtTime(0.035 + k * 0.085, now, 0.06);
+  }
+
+  public playTireDrift(): void {
+    this.triggerNoiseBurst(0.18, 'bandpass', 2400, 1750, 0.14, 4.5);
+  }
+
   public playBoostBurst(): void {
-    this.triggerNoiseBurst(0.22, 'bandpass', 1800, 650, 0.24, 1.3);
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (ctx && out) {
+      const now = ctx.currentTime;
+      const sub = ctx.createOscillator();
+      const g = ctx.createGain();
+      sub.type = 'sawtooth';
+      sub.frequency.setValueAtTime(95, now);
+      sub.frequency.exponentialRampToValueAtTime(210, now + 0.14);
+      sub.frequency.exponentialRampToValueAtTime(60, now + 0.28);
+      g.gain.setValueAtTime(0.22, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      sub.connect(g);
+      g.connect(out);
+      sub.start(now);
+      sub.stop(now + 0.3);
+    }
+    this.triggerNoiseBurst(0.28, 'bandpass', 2100, 580, 0.3, 1.2);
   }
 
   public playBallKick(intensity = 0.7): void {
@@ -644,21 +852,35 @@ export class SoundManager {
     const out = this.getOutputNode();
     if (!ctx || !out) return;
     const now = ctx.currentTime;
-    const k = Math.max(0.2, Math.min(1, intensity));
+    const k = Math.max(0.25, Math.min(1, intensity));
 
+    // Deep punchy stadium kick sub-thump
     const sub = ctx.createOscillator();
     const g = ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(155 * (0.85 + k * 0.3), now);
-    sub.frequency.exponentialRampToValueAtTime(42, now + 0.16);
-    g.gain.setValueAtTime(0.38 * k, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    sub.frequency.setValueAtTime(190 * (0.88 + k * 0.3), now);
+    sub.frequency.exponentialRampToValueAtTime(36, now + 0.22);
+    g.gain.setValueAtTime(0.46 * k, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
     sub.connect(g);
     g.connect(out);
     sub.start(now);
-    sub.stop(now + 0.2);
+    sub.stop(now + 0.26);
 
-    this.triggerNoiseBurst(0.09, 'bandpass', 950, 320, 0.18 * k, 1.4);
+    // Metallic snap layer
+    const snap = ctx.createOscillator();
+    const sg = ctx.createGain();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(420, now);
+    snap.frequency.exponentialRampToValueAtTime(110, now + 0.08);
+    sg.gain.setValueAtTime(0.22 * k, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    snap.connect(sg);
+    sg.connect(out);
+    snap.start(now);
+    snap.stop(now + 0.1);
+
+    this.triggerNoiseBurst(0.11, 'bandpass', 1100, 280, 0.24 * k, 1.3);
   }
 
   public playGoalExplosion(): void {
@@ -753,6 +975,86 @@ export class SoundManager {
     sub.stop(now + (isBig ? 0.38 : 0.2));
 
     this.triggerNoiseBurst(isBig ? 0.22 : 0.09, 'highpass', 1600, 480, isBig ? 0.22 : 0.14, 1.3);
+  }
+
+  public playSwarmBlaster(): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+    const pitch = 0.92 + Math.random() * 0.18;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(860 * pitch, now);
+    osc.frequency.exponentialRampToValueAtTime(210 * pitch, now + 0.085);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  public playSwarmBladeSlice(): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(1420, now + 0.05);
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.11);
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.13);
+    this.triggerNoiseBurst(0.07, 'highpass', 2400, 1400, 0.12, 2.0);
+  }
+
+  public playSwarmLightning(): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1650, now);
+    osc.frequency.exponentialRampToValueAtTime(180, now + 0.16);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.19);
+    this.triggerNoiseBurst(0.14, 'bandpass', 3600, 900, 0.24, 2.4);
+  }
+
+  public playSwarmDroneShot(): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1320, now);
+    osc.frequency.exponentialRampToValueAtTime(480, now + 0.065);
+    g.gain.setValueAtTime(0.13, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.08);
   }
 
   public playXpPling(streak: number): void {
@@ -1006,7 +1308,7 @@ export class SoundManager {
   // ==================== LOOP MANAGEMENT ====================
 
   private ensureLoop(
-    slot: 'tether' | 'engine' | 'tractor' | 'boost',
+    slot: 'tether' | 'engine' | 'tractor' | 'boost' | 'carEngine',
     typeA: OscillatorType,
     typeB: OscillatorType,
     freqA: number,
@@ -1019,7 +1321,9 @@ export class SoundManager {
           ? this.engineLoop
           : slot === 'tractor'
             ? this.tractorLoop
-            : this.boostLoop;
+            : slot === 'boost'
+              ? this.boostLoop
+              : this.carEngineLoop;
     if (existing) return existing;
 
     const ctx = this.ensureContext();
@@ -1053,7 +1357,8 @@ export class SoundManager {
     if (slot === 'tether') this.tetherLoop = created;
     else if (slot === 'engine') this.engineLoop = created;
     else if (slot === 'tractor') this.tractorLoop = created;
-    else this.boostLoop = created;
+    else if (slot === 'boost') this.boostLoop = created;
+    else this.carEngineLoop = created;
     return created;
   }
 
@@ -1075,14 +1380,25 @@ export class SoundManager {
     kill(this.engineLoop);
     kill(this.tractorLoop);
     kill(this.boostLoop);
+    kill(this.carEngineLoop);
     this.tetherLoop = null;
     this.engineLoop = null;
     this.tractorLoop = null;
     this.boostLoop = null;
+    this.carEngineLoop = null;
   }
 
   public destroy(): void {
     this.stopAllLoops();
+    if (this.batchFlushRaf !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.batchFlushRaf);
+      this.batchFlushRaf = null;
+    }
+    this.pendingBatch = [];
+    this.pendingKeys.clear();
+    this.unsubBridgePacket?.();
+    this.unsubBridgePacket = null;
+    this.bridge = null;
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

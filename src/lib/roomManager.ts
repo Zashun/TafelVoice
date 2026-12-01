@@ -217,14 +217,32 @@ export class TafelRoomManager {
 
   sendArcadePacket(payload: unknown): void {
     const wrapped = { __tafelArcade: true, payload };
+    const pktType =
+      payload && typeof payload === "object"
+        ? (payload as { type?: unknown }).type
+        : undefined;
+    const isDroppablePositionTick =
+      typeof pktType === "string" &&
+      (pktType.endsWith("_STATE") ||
+        pktType.endsWith("_INPUT") ||
+        pktType === "LOBBY_AVATAR_STATE");
+
     for (const r of this.remotes.values()) {
       if (r.peerId === this.status.selfPeerId) continue;
-      if (r.dataConn?.open) {
-        try {
-          r.dataConn.send(wrapped);
-        } catch {
-          // ignore closed race
+      if (!r.dataConn?.open) continue;
+
+      // Prevent WebRTC SCTP buffer buildup & rubberbanding during long sessions
+      if (isDroppablePositionTick) {
+        const dc = (r.dataConn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
+        if (dc && dc.bufferedAmount > 65536) {
+          continue;
         }
+      }
+
+      try {
+        r.dataConn.send(wrapped);
+      } catch {
+        // ignore closed race
       }
     }
   }

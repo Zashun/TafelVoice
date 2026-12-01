@@ -91,7 +91,7 @@ const DEFAULT_GOAL_HALF_W = 3.2;
 const MALLET_BASE_R = 1.05;
 const PUCK_RADIUS = 0.68;
 const GOALS_TO_WIN = 7;
-const NET_SYNC_INTERVAL = 1 / 45;
+const NET_SYNC_INTERVAL = 1 / 25;
 
 const POWERUP_META: Record<PowerUpKind, { label: string; color: string }> = {
   multiball: { label: '⚡ MULTIBALL (3 PUCKS!)', color: '#00f0ff' },

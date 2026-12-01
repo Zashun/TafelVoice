@@ -22,6 +22,7 @@ interface CallPipOverlayProps {
   onReturnToCall: () => void;
   onToggleMute: () => void;
   onLeaveCall: () => void;
+  onInteractionChange?: (active: boolean) => void;
 }
 
 function PipVideoSurface({
@@ -63,6 +64,7 @@ export function CallPipOverlay({
   onReturnToCall,
   onToggleMute,
   onLeaveCall,
+  onInteractionChange,
 }: CallPipOverlayProps) {
   const selfParticipant = useMemo(
     () => snapshot.participants.find((p) => p.isSelf) || null,
@@ -158,6 +160,7 @@ export function CallPipOverlay({
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     draggingRef.current = true;
+    onInteractionChange?.(true);
     dragStartRef.current = {
       px: e.clientX,
       py: e.clientY,
@@ -176,6 +179,7 @@ export function CallPipOverlay({
   const handleDragUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (draggingRef.current) {
       draggingRef.current = false;
+      onInteractionChange?.(false);
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {
@@ -189,6 +193,7 @@ export function CallPipOverlay({
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     resizingRef.current = true;
+    onInteractionChange?.(true);
     resizeStartRef.current = { px: e.clientX, startW: activeWidth };
   };
 
@@ -202,6 +207,7 @@ export function CallPipOverlay({
   const handleResizeUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (resizingRef.current) {
       resizingRef.current = false;
+      onInteractionChange?.(false);
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
       } catch {

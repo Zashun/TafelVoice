@@ -186,6 +186,24 @@ Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + can
   - Einheitliche frametime-unabhängige Interpolation (~`0.28` bei 60 FPS, geklemmt auf `0.18–0.35`) für alle Remote-Spieler, Bälle, Pucks, Meteoriten und Gegner beseitigt WebRTC-Zittern.
 - **Größere NPC-Sprechblasen (`src/hub/LobbyScene.ts`)**:
   - Deutlich größere, kontrastreichere 3D-Sprechblasen (`1024×360` Canvas, `38px`/`36px` Schrift, Glow-Rahmen, `9.4 × 3.3` Sprite-Skala, `6.5 m` Auslöse-Distanz).
+- **Globaler Sound-Sync (`src/core/SoundManager.ts`, `src/main.ts`)**:
+  - Alle 27 Gameplay-Soundeffekte werden vom Host automatisch pro Frame gebatcht & dedupliziert als `PLAY_SOUND` über `HostBridge` an alle Clients gesendet (inkl. 40 ms Empfänger-Deduplizierung), sodass jeder Spieler in allen 8 Spielen Treffer-, Waffen-, Sammel-, Tor- und Kollisionssounds hört.
+- **Anti-Rubberbanding & Tickrate-Optimierung (alle 8 Spiele)**:
+  - Feste Host-Tickrate von **22 Hz** für *Neon Swarm* & *Vault Raiders* (inkl. Rundung aller Positionen/Werte auf 2 Nachkommastellen) und **25 Hz** für die übrigen 6 Spiele, kombiniert mit 64 KB `bufferedAmount`-Backpressure in TafelVoice.
+
+### Schritt 16: Gameplay-Polish für Fragile Express, Gravity Tether, Turbo Ball & Neon Swarm (`v1.7.2`)
+- **Fragile Express (`src/games/fragile-express/FragileExpressGame.ts`)**:
+  - Reibung auf `1.2`, Winkel-Dämpfung auf `0.85` erhöht und Schwerpunkt von Kristall-Turm (Stage 2), Plasma-Kern (Stage 3) und Riesen-Burger (Stage 4) deutlich tiefer & breiter an der Basis ausgelegt.
+- **Gravity Tether (`src/games/gravity-tether/GravityTetherGame.ts`)**:
+  - Maximale Federkraft des Seils auf `42 N` geklemmt + Maximalgeschwindigkeit auf `18 m/s` begrenzt (kein Wegkatapultieren mehr).
+  - Magnet-Anker setzt `linearDamping`/`angularDamping` auf `0.98`, friert horizontale Drift ein und ignoriert Seilzug auf verankerten Spielern.
+  - Großzügige Ziel-Zone löst bei Ankunft aller lebenden Spieler sofort Sieges-Fanfare, 4-farbigen Konfetti-Burst und Coin-Belohnung aus.
+- **Turbo Ball (`src/games/turbo-ball/TurboBallGame.ts`, `src/core/SoundManager.ts`)**:
+  - Stadion um ~55 % vergrößert (`ARENA_HALF_W = 28`, `ARENA_HALF_L = 40`, `GOAL_HALF_W = 7.2`, skalierte Boost-Pads).
+  - Kontinuierlicher geschwindigkeitsabhängiger Motorsound (`setCarEngine`), Reifenquietschen (`playTireDrift`) sowie sattere Boost- und Kick-Sounds.
+  - Mehrstufige Tor-Explosion mit expandierendem 3D-Schockwellenring, `lastTouchedByPlayerId`-Tracking, `3.0 s` Zeitlupe (`0.25×`) und dynamischem Kamera-Zoom auf das Auto des Torschützen inkl. Banner `TOR VON [NAME]!` (synchronisiert an alle Clients).
+- **Neon Swarm (`src/games/neon-swarm/NeonSwarmGame.ts`, `src/core/SoundManager.ts`)**:
+  - Eigene, global synchronisierte Waffen-Sounds für alle 4 Waffen: `playSwarmBlaster`, `playSwarmBladeSlice`, `playSwarmLightning` und `playSwarmDroneShot`.
 
 ---
 

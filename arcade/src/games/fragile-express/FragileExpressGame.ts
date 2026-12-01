@@ -140,7 +140,7 @@ const PKT_FE_STATE = 'FE_STATE';
 const PKT_FE_STAGE_REWARD = 'FE_STAGE_REWARD';
 const PKT_FE_RESTART = 'FE_RESTART';
 
-const NET_SYNC_INTERVAL = 1 / 45;
+const NET_SYNC_INTERVAL = 1 / 25;
 const CARRIER_HALF_W = 1.9;
 const CARRIER_HALF_D = 1.9;
 const CARRIER_HOLD_OFFSET_Y = 1.28;
@@ -358,8 +358,8 @@ export class FragileExpressGame implements IMinigame {
       });
       this.world.broadphase = new CANNON.SAPBroadphase(this.world);
       this.world.allowSleep = false;
-      this.world.defaultContactMaterial.friction = 0.92;
-      this.world.defaultContactMaterial.restitution = 0.02;
+      this.world.defaultContactMaterial.friction = 1.2;
+      this.world.defaultContactMaterial.restitution = 0.01;
     }
 
     // Build stage pads
@@ -610,20 +610,20 @@ export class FragileExpressGame implements IMinigame {
         this.addCylinderCargo(sx, baseY + t.y, sz, t.r, t.h, t.mass, t.color, t.emissive, t.y);
       }
     } else if (kind === 'crystals') {
-      // Stage 2: Stacked Crystal Tower (taller, higher center of gravity)
+      // Stage 2: Compact, wider-base Crystal Tower (low center of mass, stable on gentle curves)
       const tiers = [
-        { r: 0.72, h: 0.75, mass: 1.15, color: '#7b3fe4', emissive: '#9d5cff', y: 0.52 },
-        { r: 0.64, h: 0.75, mass: 0.95, color: '#4da6ff', emissive: '#00f0ff', y: 1.28 },
-        { r: 0.54, h: 0.72, mass: 0.8, color: '#00f0ff', emissive: '#00ff9d', y: 2.02 },
-        { r: 0.42, h: 0.66, mass: 0.55, color: '#e6faff', emissive: '#00f0ff', y: 2.71 },
+        { r: 1.05, h: 0.56, mass: 2.2, color: '#7b3fe4', emissive: '#9d5cff', y: 0.42 },
+        { r: 0.88, h: 0.54, mass: 1.35, color: '#4da6ff', emissive: '#00f0ff', y: 0.98 },
+        { r: 0.70, h: 0.50, mass: 0.85, color: '#00f0ff', emissive: '#00ff9d', y: 1.50 },
+        { r: 0.52, h: 0.46, mass: 0.45, color: '#e6faff', emissive: '#00f0ff', y: 1.98 },
       ];
       for (const t of tiers) {
         this.addCylinderCargo(sx, baseY + t.y, sz, t.r, t.h, t.mass, t.color, t.emissive, t.y, 6);
       }
     } else if (kind === 'plasma-orb') {
-      // Stage 3: Unstable Rolling Plasma Orb inside the shallow dish!
-      const r = 0.74;
-      const offsetY = 0.92;
+      // Stage 3: Stabilized Plasma Orb inside the retaining dish!
+      const r = 0.72;
+      const offsetY = 0.88;
       const mesh = new THREE.Mesh(
         new THREE.IcosahedronGeometry(r, 2),
         new THREE.MeshStandardMaterial({
@@ -642,11 +642,11 @@ export class FragileExpressGame implements IMinigame {
       let body: CANNON.Body | null = null;
       if (this.world) {
         body = new CANNON.Body({
-          mass: 1.6,
+          mass: 2.0,
           shape: new CANNON.Sphere(r),
           position: new CANNON.Vec3(sx, baseY + offsetY, sz),
-          linearDamping: 0.18,
-          angularDamping: 0.22,
+          linearDamping: 0.42,
+          angularDamping: 0.85,
         });
         this.world.addBody(body);
       }
@@ -658,13 +658,13 @@ export class FragileExpressGame implements IMinigame {
         offsetY,
       });
     } else if (kind === 'burger') {
-      // Stage 4: Giant Stacked Burger (5 loose layers!)
+      // Stage 4: Compact, wide-base Giant Stacked Burger (heavier lower layers, low CoM)
       const layers = [
-        { r: 1.1, h: 0.34, mass: 1.1, color: '#e6a15c', emissive: '#995511', y: 0.32 }, // Bottom bun
-        { r: 1.05, h: 0.32, mass: 1.0, color: '#5c2c16', emissive: '#381508', y: 0.66 }, // Patty
-        { r: 1.12, h: 0.16, mass: 0.65, color: '#ffd000', emissive: '#ffaa00', y: 0.91 }, // Cheese
-        { r: 1.08, h: 0.2, mass: 0.65, color: '#38d968', emissive: '#00ff66', y: 1.1 }, // Lettuce
-        { r: 1.06, h: 0.44, mass: 0.9, color: '#f0ad65', emissive: '#aa6622', y: 1.44 }, // Top bun
+        { r: 1.28, h: 0.28, mass: 2.2, color: '#e6a15c', emissive: '#995511', y: 0.28 }, // Bottom bun
+        { r: 1.22, h: 0.26, mass: 1.5, color: '#5c2c16', emissive: '#381508', y: 0.56 }, // Patty
+        { r: 1.24, h: 0.14, mass: 0.75, color: '#ffd000', emissive: '#ffaa00', y: 0.76 }, // Cheese
+        { r: 1.18, h: 0.16, mass: 0.65, color: '#38d968', emissive: '#00ff66', y: 0.92 }, // Lettuce
+        { r: 1.12, h: 0.34, mass: 0.6, color: '#f0ad65', emissive: '#aa6622', y: 1.18 }, // Top bun
       ];
       for (const l of layers) {
         this.addCylinderCargo(sx, baseY + l.y, sz, l.r, l.h, l.mass, l.color, l.emissive, l.y, 12);
@@ -704,10 +704,10 @@ export class FragileExpressGame implements IMinigame {
     if (this.world) {
       body = new CANNON.Body({
         mass,
-        shape: new CANNON.Box(new CANNON.Vec3(radius * 0.84, height / 2, radius * 0.84)),
+        shape: new CANNON.Box(new CANNON.Vec3(radius * 0.92, height / 2, radius * 0.92)),
         position: new CANNON.Vec3(x, y, z),
-        linearDamping: 0.16,
-        angularDamping: 0.28,
+        linearDamping: 0.32,
+        angularDamping: 0.85,
       });
       this.world.addBody(body);
     }

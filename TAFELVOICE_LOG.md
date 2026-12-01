@@ -4,7 +4,18 @@ Ressourcenschonende serverless Tauri v2 Desktop-App für Voice-Chat (48 kHz Opus
 
 ---
 
-## Aktueller Stand — Release `v1.7.1`
+## Aktueller Stand — Release `v1.7.2`
+
+### Neue Features & Fixes in `v1.7.2`
+- **Globaler Multiplayer-Sound-Sync (`arcade/src/core/SoundManager.ts`, `arcade/src/main.ts`)**:
+  - `SoundManager` ist direkt an `HostBridge` gekoppelt und synchronisiert alle Gameplay-Soundeffekte über gebatchte `PLAY_SOUND`-Pakete pro Frame (inkl. Sender- & Empfänger-Deduplizierung, damit nichts doppelt knallt) an alle Clients — in allen 8 Spielen.
+- **WebRTC-Rubberbanding-Fix & Backpressure (`src/lib/roomManager.ts`, alle 8 Spiele)**:
+  - Host-Tickrates auf feste **22 Hz** (Neon Swarm, Vault Raiders) bzw. **25 Hz** (übrige 6 Spiele) gedrosselt und Koordinaten/Werte auf 2 Nachkommastellen gerundet.
+  - `TafelRoomManager.sendArcadePacket` prüft vor dem Senden `dataChannel.bufferedAmount`: Liegt der Puffer über **64 KB**, werden nicht-kritische Position-Ticks (`*_STATE`, `*_INPUT`, `LOBBY_AVATAR_STATE`) übersprungen statt aufgestaut.
+- **Vergrößerbares Webcam Bild-in-Bild (PiP) im Arcade-Modus (`src/components/TafelArcadePanel.tsx`, `src/components/CallPipOverlay.tsx`)**:
+  - Nutzt nun exakt dieselbe `CallPipOverlay`-Komponente wie beim Wechsel in den Text-Chat (Drag-and-Drop, Ecke-Ziehen-Resize 320–920 px, Expand/Shrink-Button, Minimieren & Mute-Controls; `iframe` schaltet während Drag/Resize `pointer-events` aus).
+- **Gameplay-Overhaul (`Fragile Express`, `Gravity Tether`, `Turbo Ball`, `Neon Swarm`)**:
+  - Stabilisierte Fracht ab Stage 2 in *Fragile Express*, geklemmte Seil-Physik/Anker-Halt/Sofort-Ziel in *Gravity Tether*, +55 % größeres Stadion + Motorsounds + 3 s Slow-Motion-Tor-Zoom in *Turbo Ball* sowie eigene synchronisierte Waffensounds für alle 4 Waffen in *Neon Swarm*.
 
 ### Hotfixes & Verbesserungen in `v1.7.1`
 - **Desktop-Shortcut-, Installer- & Taskleisten-Icon (`src-tauri/build.rs`, `src-tauri/src/lib.rs`, `src-tauri/tauri.conf.json`)**:

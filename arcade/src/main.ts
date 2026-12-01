@@ -23,7 +23,7 @@ function bootstrap(): void {
 
   const bridge = new HostBridge();
   const economy = new EconomyStore(bridge);
-  const sound = new SoundManager();
+  const sound = new SoundManager(bridge);
   const manager = new GameManager(canvas, uiRoot, bridge, economy, sound);
 
   manager.setLobbyFactory(() => new LobbyScene());
