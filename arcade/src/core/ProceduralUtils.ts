@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type * as CANNON from 'cannon-es';
+import type RAPIER from '@dimforge/rapier3d-compat';
 
 /**
  * Recursively disposes geometries, materials, and textures on a Three.js Object3D tree.
@@ -249,16 +249,10 @@ export function enhanceSceneVisuals(scene: THREE.Scene): void {
 }
 
 /**
- * Thoroughly clears a cannon-es World (constraints, bodies, contact materials).
+ * Thoroughly frees a Rapier3D WASM World to prevent memory leaks on scene switches.
  */
-export function clearPhysicsWorld(world: CANNON.World): void {
-  while (world.constraints.length > 0) {
-    world.removeConstraint(world.constraints[0]);
-  }
-  while (world.bodies.length > 0) {
-    world.removeBody(world.bodies[0]);
-  }
-  world.contactmaterials.length = 0;
+export function clearPhysicsWorld(world: RAPIER.World): void {
+  world.free();
 }
 
 /**

@@ -1032,9 +1032,34 @@ export class TafelRoomManager {
     this.pushActiveVideoStreamsTo(record);
   }
 
+  private isAudioCallAlive(call: MediaConnection | null): boolean {
+    if (!call) return false;
+    const pc = call.peerConnection;
+    if (!pc) return true; // Still negotiating before PeerJS exposes peerConnection
+    const pcState = pc.connectionState;
+    const iceState = pc.iceConnectionState;
+    return (
+      pcState !== "failed" &&
+      pcState !== "closed" &&
+      iceState !== "failed" &&
+      iceState !== "closed"
+    );
+  }
+
   private ensureAudioCallWith(record: RemotePeerRecord): void {
     if (!this.peer || this.peer.destroyed || !this.status.selfPeerId) return;
-    if (record.audioCall && record.audioCall.open) return;
+
+    // Prevent duplicate parallel audio calls while an existing call is still negotiating
+    // (especially critical on ultra-low-latency LAN connections where join/open fire back-to-back).
+    if (record.audioCall) {
+      if (this.isAudioCallAlive(record.audioCall)) return;
+      try {
+        record.audioCall.close();
+      } catch {
+        // ignore
+      }
+      record.audioCall = null;
+    }
 
     // Deterministic audio call initiator prevents WebRTC offer glare
     if (this.status.selfPeerId >= record.peerId) return;
@@ -1092,6 +1117,21 @@ export class TafelRoomManager {
     });
 
     if (kind === "audio") {
+      // Prevent parallel/glare audio connections with the same peer:
+      // If we are the deterministic initiator and already have an alive audio call, reject the duplicate.
+      if (
+        this.status.selfPeerId &&
+        this.status.selfPeerId < call.peer &&
+        this.isAudioCallAlive(record.audioCall)
+      ) {
+        try {
+          call.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
       const stream = this.localAudioStream || createSilentAudioStream();
       call.answer(stream, {
         sdpTransform: (sdp: string) => mungeSdp(sdp, "audio"),
@@ -1169,11 +1209,15 @@ export class TafelRoomManager {
 
     call.on("stream", (remoteStream) => {
       if (kind === "audio") {
+        // Ignore stale stream events from a superseded/closed duplicate audio call
+        if (record.audioCall !== call) return;
         record.audioStream = remoteStream;
       } else if (kind === "webcam") {
+        if (direction === "incoming" && record.incomingWebcamCall !== call) return;
         record.hasWebcam = true;
         record.webcamStream = remoteStream;
       } else if (kind === "screen") {
+        if (direction === "incoming" && record.incomingScreenCall !== call) return;
         record.hasScreen = true;
         record.screenStream = remoteStream;
       }

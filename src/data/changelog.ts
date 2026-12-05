@@ -15,9 +15,36 @@ export interface ChangelogRelease {
   items: ChangelogItem[];
 }
 
-export const CURRENT_APP_VERSION = "1.7.3";
+export const CURRENT_APP_VERSION = "1.7.4";
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "1.7.4",
+    date: "2026-12-05",
+    headline: "LAN-Audio-Fix (Dual-Mono), Arcade-Grafik-Upgrade & Rapier3D-Physik",
+    subtitle:
+      "Zentriertes Dual-Mono-Audio für alle LAN- & P2P-Peers, Schutz vor doppelten Audio-Streams im Heimnetz sowie Post-Processing-Bloom, HDRI-Reflexionen und Rapier3D-WASM-Physik in TafelArcade.",
+    items: [
+      {
+        category: "improvement",
+        title: "LAN Direkt Audio-Fix: Zentriertes Dual-Mono auf beiden Ohren",
+        description:
+          "Voice-Streams werden sowohl am Mikrofon-Eingang (VoiceGatePipeline) als auch bei der Wiedergabe explizit über channelInterpretation = 'speakers' als zentriertes Dual-Mono (L = R) geroutet, und doppelte/parallele Audio-Calls bei schnellen LAN-Handshakes werden zuverlässig verhindert.",
+      },
+      {
+        category: "design",
+        title: "TafelArcade 3D-Grafik-Upgrade (Bloom, HDRI & PCF-Schatten)",
+        description:
+          "Selective UnrealBloom, prozedurale RoomEnvironment-HDRI-Reflexionen, weiche PCFSoftShadowMap-Schatten und veredelte PBR-Materialien für alle 8 Arcade-Spiele.",
+      },
+      {
+        category: "arcade",
+        title: "Rapier3D WASM-Physik-Engine",
+        description:
+          "Fragile Express (120-Hz-Substeps, absolut stabile Fracht-Türme), Gravity Tether (gedämpfte Feder-Seile & fester Magnet-Anker) und Turbo Ball laufen jetzt auf @dimforge/rapier3d-compat.",
+      },
+    ],
+  },
   {
     version: "1.7.3",
     date: "2026-12-01",

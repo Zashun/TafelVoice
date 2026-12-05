@@ -46,6 +46,7 @@ export function ParticipantAudioElement({
     mutedSink.play().catch(() => {});
 
     let source: MediaStreamAudioSourceNode | null = null;
+    let monoSum: GainNode | null = null;
     let gainNode: GainNode | null = null;
     let analyser: AnalyserNode | null = null;
     let destination: MediaStreamAudioDestinationNode | null = null;
@@ -54,19 +55,40 @@ export function ParticipantAudioElement({
     try {
       const ctx = getSharedAudioContext();
       source = ctx.createMediaStreamSource(stream);
+
       gainNode = ctx.createGain();
+      gainNode.channelCount = 2;
+      gainNode.channelCountMode = "explicit";
+      gainNode.channelInterpretation = "speakers";
       gainNode.gain.value = muted ? 0 : Math.max(0, Math.min(2, volume / 100));
       gainNodeRef.current = gainNode;
 
       destination = ctx.createMediaStreamDestination();
-      source.connect(gainNode);
+      destination.channelCount = 2;
+      destination.channelCountMode = "explicit";
+      destination.channelInterpretation = "speakers";
+
+      if (label === "voice") {
+        // Force centered dual-mono (L = R) for voice playback on all peers (LAN & P2P):
+        // 1) Downmix to 1ch mono using 'speakers' interpretation (sums L+R evenly)
+        // 2) Upmix to 2ch stereo using 'speakers' interpretation (identical L & R channels)
+        monoSum = ctx.createGain();
+        monoSum.channelCount = 1;
+        monoSum.channelCountMode = "explicit";
+        monoSum.channelInterpretation = "speakers";
+        source.connect(monoSum);
+        monoSum.connect(gainNode);
+      } else {
+        // Preserve true stereo for screenshare audio
+        source.connect(gainNode);
+      }
       gainNode.connect(destination);
 
       if (onSpeakingRef.current) {
         analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.6;
-        source.connect(analyser);
+        (monoSum ?? source).connect(analyser);
         const buf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
         pollTimer = window.setInterval(() => {
@@ -100,6 +122,7 @@ export function ParticipantAudioElement({
       if (pollTimer !== null) window.clearInterval(pollTimer);
       try {
         source?.disconnect();
+        monoSum?.disconnect();
         gainNode?.disconnect();
         analyser?.disconnect();
       } catch {

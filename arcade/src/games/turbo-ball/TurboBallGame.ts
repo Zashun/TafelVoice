@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
+import RAPIER from '@dimforge/rapier3d-compat';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
 import { smoothNetLerp, type NetworkPacket } from '../../core/HostBridge';
 import {
@@ -23,7 +23,7 @@ interface BuggyActor {
   name: string;
   team: TeamId;
   isBot: boolean;
-  body: CANNON.Body | null;
+  body: RAPIER.RigidBody | null;
   group: THREE.Group;
   bodyPivot: THREE.Group;
   wheels: THREE.Mesh[]; // [FL, RL, FR, RR]
@@ -103,12 +103,9 @@ export class TurboBallGame implements IMinigame {
   public readonly title = 'Turbo Ball';
 
   private ctx!: MinigameContext;
-  private world: CANNON.World | null = null;
-  private carPhysicsMat: CANNON.Material | null = null;
-  private ballPhysicsMat: CANNON.Material | null = null;
-  private groundPhysicsMat: CANNON.Material | null = null;
+  private world: RAPIER.World | null = null;
 
-  private ballBody: CANNON.Body | null = null;
+  private ballBody: RAPIER.RigidBody | null = null;
   private ballMesh!: THREE.Mesh;
   private ballTargetPos = new THREE.Vector3(0, BALL_RADIUS + 0.5, 0);
   private ballTargetQuat = new THREE.Quaternion();
@@ -223,107 +220,51 @@ export class TurboBallGame implements IMinigame {
 
   private initPhysicsWorld(): void {
     if (this.world) clearPhysicsWorld(this.world);
-    this.world = new CANNON.World({
-      gravity: new CANNON.Vec3(0, -22, 0),
-    });
-    this.world.broadphase = new CANNON.SAPBroadphase(this.world);
-    this.world.allowSleep = false;
+    this.world = new RAPIER.World({ x: 0, y: -22, z: 0 });
+    this.world.timestep = 1 / 60;
 
-    this.carPhysicsMat = new CANNON.Material('car');
-    this.ballPhysicsMat = new CANNON.Material('ball');
-    this.groundPhysicsMat = new CANNON.Material('ground');
-
-    // ZERO friction between car collider and ground/walls so arcade driving NEVER sticks!
-    this.world.addContactMaterial(
-      new CANNON.ContactMaterial(this.carPhysicsMat, this.groundPhysicsMat, {
-        friction: 0.0,
-        restitution: 0.06,
-      })
-    );
-    this.world.addContactMaterial(
-      new CANNON.ContactMaterial(this.ballPhysicsMat, this.groundPhysicsMat, {
-        friction: 0.18,
-        restitution: 0.78,
-      })
-    );
-    this.world.addContactMaterial(
-      new CANNON.ContactMaterial(this.carPhysicsMat, this.ballPhysicsMat, {
-        friction: 0.1,
-        restitution: 0.85,
-      })
-    );
+    const addFixedBox = (
+      hx: number,
+      hy: number,
+      hz: number,
+      x: number,
+      y: number,
+      z: number,
+      rotZ = 0
+    ): void => {
+      if (!this.world) return;
+      const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z);
+      if (rotZ !== 0) {
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, rotZ));
+        bodyDesc.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+      }
+      const rb = this.world.createRigidBody(bodyDesc);
+      const colDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
+        .setFriction(0.18)
+        .setRestitution(0.78);
+      this.world.createCollider(colDesc, rb);
+    };
 
     // Floor & Ceiling
-    this.world.addBody(
-      new CANNON.Body({
-        mass: 0,
-        material: this.groundPhysicsMat,
-        shape: new CANNON.Box(new CANNON.Vec3(ARENA_HALF_W + 3, 1, ARENA_HALF_L + 6)),
-        position: new CANNON.Vec3(0, -1, 0),
-      })
-    );
-    this.world.addBody(
-      new CANNON.Body({
-        mass: 0,
-        material: this.groundPhysicsMat,
-        shape: new CANNON.Box(new CANNON.Vec3(ARENA_HALF_W + 3, 1, ARENA_HALF_L + 6)),
-        position: new CANNON.Vec3(0, 16, 0),
-      })
-    );
+    addFixedBox(ARENA_HALF_W + 3, 1, ARENA_HALF_L + 6, 0, -1, 0);
+    addFixedBox(ARENA_HALF_W + 3, 1, ARENA_HALF_L + 6, 0, 16, 0);
 
     // Side vertical walls + 45° sloped bank ramps so cars & ball can ride up the walls!
     for (const side of [-1, 1]) {
-      this.world.addBody(
-        new CANNON.Body({
-          mass: 0,
-          material: this.groundPhysicsMat,
-          shape: new CANNON.Box(new CANNON.Vec3(1, 9, ARENA_HALF_L + 2)),
-          position: new CANNON.Vec3(side * (ARENA_HALF_W + 1), 8, 0),
-        })
-      );
-
-      // Sloped side ramp
-      const rampBody = new CANNON.Body({
-        mass: 0,
-        material: this.groundPhysicsMat,
-        shape: new CANNON.Box(new CANNON.Vec3(1.8, 0.3, ARENA_HALF_L - 2)),
-        position: new CANNON.Vec3(side * (ARENA_HALF_W - 0.9), 0.7, 0),
-      });
-      rampBody.quaternion.setFromEuler(0, 0, side * 0.62);
-      this.world.addBody(rampBody);
+      addFixedBox(1, 9, ARENA_HALF_L + 2, side * (ARENA_HALF_W + 1), 8, 0);
+      addFixedBox(1.8, 0.3, ARENA_HALF_L - 2, side * (ARENA_HALF_W - 0.9), 0.7, 0, side * 0.62);
     }
 
     // End walls with Goal openings + Back net wall
     const wingW = (ARENA_HALF_W - GOAL_HALF_W) / 2;
     for (const end of [-1, 1]) {
       for (const side of [-1, 1]) {
-        this.world.addBody(
-          new CANNON.Body({
-            mass: 0,
-            material: this.groundPhysicsMat,
-            shape: new CANNON.Box(new CANNON.Vec3(wingW, 9, 1)),
-            position: new CANNON.Vec3(side * (GOAL_HALF_W + wingW), 8, end * (ARENA_HALF_L + 1)),
-          })
-        );
+        addFixedBox(wingW, 9, 1, side * (GOAL_HALF_W + wingW), 8, end * (ARENA_HALF_L + 1));
       }
       // Crossbar wall above goal
-      this.world.addBody(
-        new CANNON.Body({
-          mass: 0,
-          material: this.groundPhysicsMat,
-          shape: new CANNON.Box(new CANNON.Vec3(GOAL_HALF_W + 1, 5, 1)),
-          position: new CANNON.Vec3(0, 11.2, end * (ARENA_HALF_L + 1)),
-        })
-      );
+      addFixedBox(GOAL_HALF_W + 1, 5, 1, 0, 11.2, end * (ARENA_HALF_L + 1));
       // Back of goal net
-      this.world.addBody(
-        new CANNON.Body({
-          mass: 0,
-          material: this.groundPhysicsMat,
-          shape: new CANNON.Box(new CANNON.Vec3(GOAL_HALF_W + 1, 5, 1)),
-          position: new CANNON.Vec3(0, 4, end * (ARENA_HALF_L + 4.8)),
-        })
-      );
+      addFixedBox(GOAL_HALF_W + 1, 5, 1, 0, 4, end * (ARENA_HALF_L + 4.8));
     }
   }
 
@@ -540,15 +481,18 @@ export class TurboBallGame implements IMinigame {
     this.ctx.scene.add(this.ballMesh);
 
     if (this.world) {
-      this.ballBody = new CANNON.Body({
-        mass: 1.25,
-        material: this.ballPhysicsMat ?? undefined,
-        shape: new CANNON.Sphere(BALL_RADIUS),
-        position: new CANNON.Vec3(0, BALL_RADIUS + 0.6, 0),
-        linearDamping: 0.12,
-        angularDamping: 0.15,
-      });
-      this.world.addBody(this.ballBody);
+      const ballDesc = RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(0, BALL_RADIUS + 0.6, 0)
+        .setLinearDamping(0.12)
+        .setAngularDamping(0.15)
+        .setCanSleep(false);
+      this.ballBody = this.world.createRigidBody(ballDesc);
+      const ballCol = RAPIER.ColliderDesc.ball(BALL_RADIUS)
+        .setMass(1.25)
+        .setFriction(0.18)
+        .setRestitution(0.82)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max);
+      this.world.createCollider(ballCol, this.ballBody);
     }
   }
 
@@ -680,19 +624,22 @@ export class TurboBallGame implements IMinigame {
       group.rotation.y = startYaw;
       this.ctx.scene.add(group);
 
-      let body: CANNON.Body | null = null;
+      let body: RAPIER.RigidBody | null = null;
       if (this.world) {
-        body = new CANNON.Body({
-          mass: 3.2,
-          material: this.carPhysicsMat ?? undefined,
-          shape: new CANNON.Box(new CANNON.Vec3(0.95, 0.55, 1.48)),
-          position: new CANNON.Vec3(startX, 0.65, startZ),
-          linearDamping: 0.08, // Low damping + friction=0 -> super snappy arcade driving!
-          angularDamping: 0.95,
-        });
-        body.fixedRotation = true;
-        body.updateMassProperties();
-        this.world.addBody(body);
+        // Low damping + ZERO friction -> super snappy arcade driving that never sticks!
+        const carDesc = RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(startX, 0.65, startZ)
+          .lockRotations()
+          .setLinearDamping(0.08)
+          .setCanSleep(false);
+        body = this.world.createRigidBody(carDesc);
+        const carCol = RAPIER.ColliderDesc.cuboid(0.95, 0.55, 1.48)
+          .setMass(3.2)
+          .setFriction(0.0)
+          .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+          .setRestitution(0.06)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min);
+        this.world.createCollider(carCol, body);
       }
 
       const car: BuggyActor = {
@@ -733,7 +680,7 @@ export class TurboBallGame implements IMinigame {
     for (const c of this.cars) {
       this.ctx.scene.remove(c.group);
       disposeObject3D(c.group);
-      if (c.body && this.world) this.world.removeBody(c.body);
+      if (c.body && this.world) this.world.removeRigidBody(c.body);
     }
     this.cars = [];
     this.carMap.clear();
@@ -743,9 +690,9 @@ export class TurboBallGame implements IMinigame {
 
   private resetKickoff(): void {
     if (this.ballBody) {
-      this.ballBody.position.set(0, BALL_RADIUS + 1.2, 0);
-      this.ballBody.velocity.set(0, 0, 0);
-      this.ballBody.angularVelocity.set(0, 0, 0);
+      this.ballBody.setTranslation({ x: 0, y: BALL_RADIUS + 1.2, z: 0 }, true);
+      this.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
     }
     let bIdx = 0;
     let oIdx = 0;
@@ -756,8 +703,8 @@ export class TurboBallGame implements IMinigame {
       c.yaw = c.team === 'blue' ? 0 : Math.PI;
       c.boost = 100;
       if (c.body) {
-        c.body.position.set(sx, 0.65, sz);
-        c.body.velocity.set(0, 0, 0);
+        c.body.setTranslation({ x: sx, y: 0.65, z: sz }, true);
+        c.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       }
     }
   }
@@ -792,11 +739,13 @@ export class TurboBallGame implements IMinigame {
     if (!this.ballBody || !bot.body) {
       return { throttle: 0, steer: 0, jumpSeq: bot.lastJumpSeq, boost: false };
     }
+    const ballPos = this.ballBody.translation();
+    const botPos = bot.body.translation();
     const attackDirZ = bot.team === 'blue' ? -1 : 1;
-    const targetX = this.ballBody.position.x;
-    const targetZ = this.ballBody.position.z - attackDirZ * 2.2;
-    const dx = targetX - bot.body.position.x;
-    const dz = targetZ - bot.body.position.z;
+    const targetX = ballPos.x;
+    const targetZ = ballPos.z - attackDirZ * 2.2;
+    const dx = targetX - botPos.x;
+    const dz = targetZ - botPos.z;
     const desiredYaw = Math.atan2(-dx, -dz);
 
     let diff = desiredYaw - bot.yaw;
@@ -949,8 +898,11 @@ export class TurboBallGame implements IMinigame {
                 };
 
         if (!this.wonTeam) {
-          const vx = car.body.velocity.x;
-          const vz = car.body.velocity.z;
+          const carPos = car.body.translation();
+          const carVel = car.body.linvel();
+          let vx = carVel.x;
+          let vy = carVel.y;
+          let vz = carVel.z;
           const currentSpd = Math.hypot(vx, vz);
 
           // Responsive steering: turns smoothly even from standstill, sharper at speed!
@@ -994,11 +946,11 @@ export class TurboBallGame implements IMinigame {
           const maxFwd = isBoosting ? 27 : 18;
           fwdVel = THREE.MathUtils.clamp(fwdVel, -12, maxFwd);
 
-          car.body.velocity.x = fwdX * fwdVel + rightX * latVel;
-          car.body.velocity.z = fwdZ * fwdVel + rightZ * latVel;
+          vx = fwdX * fwdVel + rightX * latVel;
+          vz = fwdZ * fwdVel + rightZ * latVel;
 
           // Grounded check resets air double-jump / directional dash
-          const isGrounded = car.body.position.y <= 1.18 && Math.abs(car.body.velocity.y) < 3.5;
+          const isGrounded = carPos.y <= 1.18 && Math.abs(vy) < 3.5;
           if (isGrounded) {
             car.airJumpsLeft = 1;
           }
@@ -1007,7 +959,7 @@ export class TurboBallGame implements IMinigame {
           if (inp.jumpSeq > car.lastJumpSeq) {
             car.lastJumpSeq = inp.jumpSeq;
             if (isGrounded && car.jumpCooldown <= 0) {
-              car.body.velocity.y = 11.0;
+              vy = 11.0;
               car.jumpCooldown = 0.16;
               this.ctx.sound.playJump();
             } else if (!isGrounded && car.airJumpsLeft > 0 && car.jumpCooldown <= 0) {
@@ -1021,25 +973,25 @@ export class TurboBallGame implements IMinigame {
                 const dLen = Math.hypot(rawX, rawZ) || 1;
                 const dashX = rawX / dLen;
                 const dashZ = rawZ / dLen;
-                car.body.velocity.x = dashX * 22;
-                car.body.velocity.z = dashZ * 22;
-                car.body.velocity.y = Math.max(car.body.velocity.y * 0.35, 3.8);
+                vx = dashX * 22;
+                vz = dashZ * 22;
+                vy = Math.max(vy * 0.35, 3.8);
                 car.dashFlipTimer = 0.42;
                 car.dashFlipAxisX = inp.throttle;
                 car.dashFlipAxisZ = inp.steer;
                 this.ctx.sound.playDashShockwave();
                 this.ctx.spawnParticleBurst(
-                  new THREE.Vector3(car.body.position.x, car.body.position.y, car.body.position.z),
+                  new THREE.Vector3(carPos.x, carPos.y, carPos.z),
                   car.team === 'blue' ? '#00f0ff' : '#ffb800',
                   14,
                   8.5
                 );
               } else {
                 // Clean vertical Double-Jump
-                car.body.velocity.y = 11.4;
+                vy = 11.4;
                 this.ctx.sound.playJump();
                 this.ctx.spawnParticleBurst(
-                  new THREE.Vector3(car.body.position.x, car.body.position.y - 0.3, car.body.position.z),
+                  new THREE.Vector3(carPos.x, carPos.y - 0.3, carPos.z),
                   '#ffffff',
                   10,
                   5.5
@@ -1048,10 +1000,12 @@ export class TurboBallGame implements IMinigame {
             }
           }
 
+          car.body.setLinvel({ x: vx, y: vy, z: vz }, true);
+
           // Pick up Boost Pads
           for (const pad of this.boostPads) {
             if (pad.cooldown > 0) continue;
-            if (Math.hypot(car.body.position.x - pad.x, car.body.position.z - pad.z) < 2.4) {
+            if (Math.hypot(carPos.x - pad.x, carPos.z - pad.z) < 2.4) {
               pad.cooldown = 6.0;
               pad.orbMesh.visible = false;
               car.boost = Math.min(100, car.boost + 50);
@@ -1061,22 +1015,30 @@ export class TurboBallGame implements IMinigame {
         }
 
         // Kick impulse when car hits ball!
-        const bdx = this.ballBody.position.x - car.body.position.x;
-        const bdy = this.ballBody.position.y - car.body.position.y;
-        const bdz = this.ballBody.position.z - car.body.position.z;
+        const ballPos = this.ballBody.translation();
+        const carPosNow = car.body.translation();
+        const bdx = ballPos.x - carPosNow.x;
+        const bdy = ballPos.y - carPosNow.y;
+        const bdz = ballPos.z - carPosNow.z;
         const dist = Math.hypot(bdx, bdy, bdz);
         if (dist < BALL_RADIUS + 1.5 && dist > 0.01) {
           this.lastTouchedByPlayerId = car.id;
           const kickPower = car.boosting ? 28 : 18;
-          this.ballBody.velocity.x += (bdx / dist) * kickPower * 0.45;
-          this.ballBody.velocity.y += Math.max(2.6, (bdy / dist) * kickPower * 0.35);
-          this.ballBody.velocity.z += (bdz / dist) * kickPower * 0.45;
+          const bVel = this.ballBody.linvel();
+          this.ballBody.setLinvel(
+            {
+              x: bVel.x + (bdx / dist) * kickPower * 0.45,
+              y: bVel.y + Math.max(2.6, (bdy / dist) * kickPower * 0.35),
+              z: bVel.z + (bdz / dist) * kickPower * 0.45,
+            },
+            true
+          );
           if (this.kickSoundCooldown <= 0) {
             this.kickSoundCooldown = 0.16;
             this.ctx.sound.playBallKick(car.boosting ? 1.0 : 0.68);
             this.ctx.addCameraShake(car.boosting ? 0.28 : 0.14, 0.15);
             this.ctx.spawnParticleBurst(
-              new THREE.Vector3(this.ballBody.position.x, this.ballBody.position.y, this.ballBody.position.z),
+              new THREE.Vector3(ballPos.x, ballPos.y, ballPos.z),
               car.team === 'blue' ? '#00b4ff' : '#ff7b00',
               12,
               6.0
@@ -1091,60 +1053,64 @@ export class TurboBallGame implements IMinigame {
           const a = this.cars[i].body;
           const b = this.cars[j].body;
           if (!a || !b) continue;
-          const dx = b.position.x - a.position.x;
-          const dy = b.position.y - a.position.y;
-          const dz = b.position.z - a.position.z;
+          const aPos = a.translation();
+          const bPos = b.translation();
+          const dx = bPos.x - aPos.x;
+          const dy = bPos.y - aPos.y;
+          const dz = bPos.z - aPos.z;
           const hDist = Math.hypot(dx, dz);
           if (hDist < 2.45 && Math.abs(dy) > 0.3 && Math.abs(dy) < 2.2) {
             const nx = hDist > 0.05 ? dx / hDist : 1;
             const nz = hDist > 0.05 ? dz / hDist : 0;
             const sep = 11.5;
+            const aVel = a.linvel();
+            const bVel = b.linvel();
             if (dy > 0) {
               // b is on top of a -> slide b off cleanly
-              b.velocity.x += nx * sep;
-              b.velocity.z += nz * sep;
-              b.velocity.y = Math.max(b.velocity.y, 4.5);
-              a.velocity.x -= nx * (sep * 0.4);
-              a.velocity.z -= nz * (sep * 0.4);
+              b.setLinvel(
+                { x: bVel.x + nx * sep, y: Math.max(bVel.y, 4.5), z: bVel.z + nz * sep },
+                true
+              );
+              a.setLinvel(
+                { x: aVel.x - nx * (sep * 0.4), y: aVel.y, z: aVel.z - nz * (sep * 0.4) },
+                true
+              );
             } else {
               // a is on top of b -> slide a off cleanly
-              a.velocity.x -= nx * sep;
-              a.velocity.z -= nz * sep;
-              a.velocity.y = Math.max(a.velocity.y, 4.5);
-              b.velocity.x += nx * (sep * 0.4);
-              b.velocity.z += nz * (sep * 0.4);
+              a.setLinvel(
+                { x: aVel.x - nx * sep, y: Math.max(aVel.y, 4.5), z: aVel.z - nz * sep },
+                true
+              );
+              b.setLinvel(
+                { x: bVel.x + nx * (sep * 0.4), y: bVel.y, z: bVel.z + nz * (sep * 0.4) },
+                true
+              );
             }
           }
         }
       }
 
-      this.world.step(fixedStep);
+      this.world.step();
     }
 
     // Sync visuals
     for (const c of this.cars) {
       if (!c.body) continue;
-      c.pos.set(c.body.position.x, c.body.position.y, c.body.position.z);
+      const cp = c.body.translation();
+      c.pos.set(cp.x, cp.y, cp.z);
       c.group.position.copy(c.pos);
       c.group.rotation.y = c.yaw;
     }
-    this.ballMesh.position.set(
-      this.ballBody.position.x,
-      this.ballBody.position.y,
-      this.ballBody.position.z
-    );
-    this.ballMesh.quaternion.set(
-      this.ballBody.quaternion.x,
-      this.ballBody.quaternion.y,
-      this.ballBody.quaternion.z,
-      this.ballBody.quaternion.w
-    );
+    const ballPosFinal = this.ballBody.translation();
+    const ballRotFinal = this.ballBody.rotation();
+    this.ballMesh.position.set(ballPosFinal.x, ballPosFinal.y, ballPosFinal.z);
+    this.ballMesh.quaternion.set(ballRotFinal.x, ballRotFinal.y, ballRotFinal.z, ballRotFinal.w);
 
     // Goal detection! (skip while already celebrating a goal)
     if (!this.wonTeam && this.goalReplayTimer <= 0) {
-      if (this.ballBody.position.z < -ARENA_HALF_L - 1.2 && Math.abs(this.ballBody.position.x) < GOAL_HALF_W) {
+      if (ballPosFinal.z < -ARENA_HALF_L - 1.2 && Math.abs(ballPosFinal.x) < GOAL_HALF_W) {
         this.scoreGoal('blue');
-      } else if (this.ballBody.position.z > ARENA_HALF_L + 1.2 && Math.abs(this.ballBody.position.x) < GOAL_HALF_W) {
+      } else if (ballPosFinal.z > ARENA_HALF_L + 1.2 && Math.abs(ballPosFinal.x) < GOAL_HALF_W) {
         this.scoreGoal('orange');
       }
     }
@@ -1165,13 +1131,13 @@ export class TurboBallGame implements IMinigame {
           boosting: c.boosting,
         })),
         ball: {
-          px: r2(this.ballBody.position.x),
-          py: r2(this.ballBody.position.y),
-          pz: r2(this.ballBody.position.z),
-          qx: r2(this.ballBody.quaternion.x),
-          qy: r2(this.ballBody.quaternion.y),
-          qz: r2(this.ballBody.quaternion.z),
-          qw: r2(this.ballBody.quaternion.w),
+          px: r2(ballPosFinal.x),
+          py: r2(ballPosFinal.y),
+          pz: r2(ballPosFinal.z),
+          qx: r2(ballRotFinal.x),
+          qy: r2(ballRotFinal.y),
+          qz: r2(ballRotFinal.z),
+          qw: r2(ballRotFinal.w),
         },
         padReady: this.boostPads.map((p) => p.cooldown <= 0),
         scoreBlue: this.scoreBlue,
@@ -1232,13 +1198,20 @@ export class TurboBallGame implements IMinigame {
     // Blast nearby cars outward from the goal explosion!
     for (const c of this.cars) {
       if (!c.body) continue;
-      const dx = c.body.position.x - blastPos.x;
-      const dz = c.body.position.z - blastPos.z;
+      const cp = c.body.translation();
+      const cv = c.body.linvel();
+      const dx = cp.x - blastPos.x;
+      const dz = cp.z - blastPos.z;
       const d = Math.max(2, Math.hypot(dx, dz));
       const push = Math.min(26, 220 / d);
-      c.body.velocity.x += (dx / d) * push;
-      c.body.velocity.y += 7.5;
-      c.body.velocity.z += (dz / d) * push;
+      c.body.setLinvel(
+        {
+          x: cv.x + (dx / d) * push,
+          y: cv.y + 7.5,
+          z: cv.z + (dz / d) * push,
+        },
+        true
+      );
     }
 
     const scorer = this.lastTouchedByPlayerId
@@ -1332,11 +1305,12 @@ export class TurboBallGame implements IMinigame {
 
     for (const c of this.cars) {
       const dist = c.pos.distanceTo(c.prevPos);
-      const speed = c.body
-        ? Math.hypot(c.body.velocity.x, c.body.velocity.z)
+      const bodyVel = c.body ? c.body.linvel() : null;
+      const speed = bodyVel
+        ? Math.hypot(bodyVel.x, bodyVel.z)
         : dist / Math.max(0.001, dt);
-      const velY = c.body
-        ? c.body.velocity.y
+      const velY = bodyVel
+        ? bodyVel.y
         : (c.pos.y - c.prevPos.y) / Math.max(0.001, dt);
       if (c.id === localId) {
         localSpeed = speed;
@@ -1627,6 +1601,7 @@ export class TurboBallGame implements IMinigame {
     if (this.world) {
       clearPhysicsWorld(this.world);
       this.world = null;
+      this.ballBody = null;
     }
     this.cars = [];
     this.carMap.clear();

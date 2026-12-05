@@ -1,6 +1,6 @@
 # TafelArcade — Project Log & Architektur-Übersicht
 
-Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + cannon-es**), ausgelegt für die spätere Einbettung als statischer Build (`base: './'`) per `<iframe>` in **TafelVoice** (Tauri/WebRTC).
+Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + @dimforge/rapier3d-compat**), ausgelegt für die spätere Einbettung als statischer Build (`base: './'`) per `<iframe>` in **TafelVoice** (Tauri/WebRTC).
 
 ---
 
@@ -229,6 +229,17 @@ Eigenständiges 3D-Coop-Minigame-Framework (**Vite + TypeScript + Three.js + can
   - Gemeinsam gecachte prozedurale Canvas-PBR-Texturen (`getSharedGridNormalMap`, `getSharedGridRoughnessMap`, `getSharedAvatarNormalMap`, geschützt vor vorzeitigem Dispose beim Szenenwechsel).
   - `enhanceSceneVisuals(scene)` rüstet alle 8 Spiele und die Lobby beim Laden automatisch mit feineren Shadow-Biases, erhöhten HDRI-Reflexionen (`envMapIntensity`), Grid-Normal-/Roughness-Kacheln auf Böden/Wänden/Plattformen sowie einem kühlen Rim-Light für plastische 3D-Silhouetten auf.
   - Spieler-Avatare in `AvatarBuilder.ts` mit Mikro-Panel-Normal-Map, höherem Metallglanz und leuchtendem Akzent-Gürtel veredelt.
+
+### Schritt 19: Vollständige Physik-Migration von `cannon-es` auf `@dimforge/rapier3d-compat` (WASM)
+- **WASM-Bootstrap & Cleanup (`src/main.ts`, `src/core/ProceduralUtils.ts`, `arcade/package.json`)**:
+  - `@dimforge/rapier3d-compat` installiert und `await RAPIER.init()` einmalig beim App-Start vor Lobby/Spiel-Initialisierung eingebunden.
+  - `clearPhysicsWorld(world: RAPIER.World)` ruft sauber `world.free()` auf, um WASM-Speicher beim Szenenwechsel freizugeben.
+  - `cannon-es` vollständig aus `arcade/package.json` entfernt (0 verbleibende Referenzen im gesamten Codebase).
+- **Migrierte Physik-Module**:
+  - **Fragile Express (`src/games/fragile-express/FragileExpressGame.ts`)**: `RAPIER.World` mit **120 Hz Substeps** (`timestep = 1/120`, 2 Substeps pro 60 Hz Tick), `kinematicPositionBased` Trageplatte, beweglichen Plattformen & Pendeln, hoher Reibung (`friction: 1.2`, `CoefficientCombineRule.Max`), minimaler Restitution (`0.01`), tiefen Schwerpunkten und `collider.setEnabled(...)` für bröckelnde Plattformen — Fracht-Türme stehen dadurch absolut stabil.
+  - **Gravity Tether (`src/games/gravity-tether/GravityTetherGame.ts`)**: Gedämpfte Rapier-Feder-Gelenke (`RAPIER.JointData.spring`) mit gedeckelter Maximalkraft & Geschwindigkeits-Cap (`18 m/s`) sowie echter `RAPIER.RigidBodyType.Fixed`-Umschaltung beim aktiven Magnet-Anker für felsenfesten Halt auf Plattformen.
+  - **Turbo Ball (`src/games/turbo-ball/TurboBallGame.ts`)**: Stadion-Kollider (inkl. 45°-Wand-Rampen), Ball (`ColliderDesc.ball`, `restitution: 0.82`) und Buggys (`RigidBodyDesc.dynamic().lockRotations()`, `friction: 0.0` mit `CoefficientCombineRule.Min`) komplett auf Rapier umgestellt.
+  - *(Hinweis: `Neon Air Hockey`, `Orbit Defense`, `Vault Raiders`, `Neon Swarm`, `Radar Navigator` und `LobbyScene` nutzen bereits leichtgewichtige eigene 3D-Mathematik ohne externe Physik-Engine.)*
 
 ---
 

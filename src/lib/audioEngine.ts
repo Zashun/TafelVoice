@@ -294,6 +294,7 @@ export class AudioLevelMeter {
 export class VoiceGatePipeline {
   private ctx: AudioContext;
   private source: MediaStreamAudioSourceNode;
+  private monoSum: GainNode;
   private analyser: AnalyserNode;
   private gainNode: GainNode;
   private destination: MediaStreamAudioDestinationNode;
@@ -314,18 +315,33 @@ export class VoiceGatePipeline {
     this.thresholdDb = Math.max(-60, Math.min(0, initialThresholdDb));
 
     this.source = this.ctx.createMediaStreamSource(rawStream);
+
+    // Sum microphone input to mono first so 1-sided XLR/USB interfaces (L-only or R-only)
+    // always produce centered dual-mono (L = R) for both LAN and Internet P2P peers.
+    this.monoSum = this.ctx.createGain();
+    this.monoSum.channelCount = 1;
+    this.monoSum.channelCountMode = "explicit";
+    this.monoSum.channelInterpretation = "speakers";
+
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 512;
     this.analyser.smoothingTimeConstant = 0.25;
 
     this.gainNode = this.ctx.createGain();
+    this.gainNode.channelCount = 2;
+    this.gainNode.channelCountMode = "explicit";
+    this.gainNode.channelInterpretation = "speakers";
     this.gainNode.gain.value = this.thresholdDb <= -60 ? 1 : 0;
     this.gateOpen = this.thresholdDb <= -60;
 
     this.destination = this.ctx.createMediaStreamDestination();
+    this.destination.channelCount = 2;
+    this.destination.channelCountMode = "explicit";
+    this.destination.channelInterpretation = "speakers";
 
-    // Wire pipeline: Source -> Analyser -> Gain -> Destination
-    this.source.connect(this.analyser);
+    // Wire pipeline: Source -> MonoSum (1ch) -> Analyser -> Gain (2ch Dual-Mono) -> Destination
+    this.source.connect(this.monoSum);
+    this.monoSum.connect(this.analyser);
     this.analyser.connect(this.gainNode);
     this.gainNode.connect(this.destination);
 
@@ -405,6 +421,7 @@ export class VoiceGatePipeline {
     }
     try {
       this.source.disconnect();
+      this.monoSum.disconnect();
       this.analyser.disconnect();
       this.gainNode.disconnect();
     } catch {

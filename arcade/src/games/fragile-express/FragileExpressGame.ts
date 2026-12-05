@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import * as CANNON from 'cannon-es';
+import RAPIER from '@dimforge/rapier3d-compat';
 import type { IMinigame, MinigameContext } from '../../core/GameManager';
 import {
   defaultAppearanceForColor,
@@ -33,7 +33,8 @@ interface CrumblePadRuntime {
   def: StagePadDef;
   mesh: THREE.Group;
   deckMat: THREE.MeshStandardMaterial;
-  body: CANNON.Body | null;
+  body: RAPIER.RigidBody | null;
+  collider: RAPIER.Collider | null;
   state: 'solid' | 'shaking' | 'gone';
   timer: number;
 }
@@ -83,7 +84,7 @@ interface CarrierPlayer {
 }
 
 interface CargoPiece {
-  body: CANNON.Body | null;
+  body: RAPIER.RigidBody | null;
   mesh: THREE.Object3D;
   targetPos: THREE.Vector3;
   targetQuat: THREE.Quaternion;
@@ -94,7 +95,7 @@ interface PendulumRuntime {
   def: PendulumDef;
   pivotGroup: THREE.Group;
   bobMesh: THREE.Mesh;
-  body: CANNON.Body | null;
+  body: RAPIER.RigidBody | null;
 }
 
 interface FeInputPacket {
@@ -225,13 +226,13 @@ export class FragileExpressGame implements IMinigame {
   public readonly title = 'Fragile Express';
 
   private ctx!: MinigameContext;
-  private world: CANNON.World | null = null;
+  private world: RAPIER.World | null = null;
   private stageRoot = new THREE.Group();
 
   private stageIdx = 0;
   private stageTransitionTimer = 0;
 
-  private carrierBody: CANNON.Body | null = null;
+  private carrierBody: RAPIER.RigidBody | null = null;
   private carrierMesh: THREE.Group | null = null;
   private carrierTargetPos = new THREE.Vector3(0, 1.8, 10);
   private carrierTargetQuat = new THREE.Quaternion();
@@ -239,7 +240,7 @@ export class FragileExpressGame implements IMinigame {
   private carrierSmoothRoll = 0;
   private carrierSmoothPitch = 0;
 
-  private movingPads: Array<{ def: StagePadDef; mesh: THREE.Group; body: CANNON.Body | null }> = [];
+  private movingPads: Array<{ def: StagePadDef; mesh: THREE.Group; body: RAPIER.RigidBody | null }> = [];
   private crumblePads: CrumblePadRuntime[] = [];
   private pendulums: PendulumRuntime[] = [];
   private windParticles: THREE.Mesh[] = [];
@@ -365,15 +366,10 @@ export class FragileExpressGame implements IMinigame {
 
     const stage = STAGES[this.stageIdx];
 
-    // Only Host creates cannon-es world
+    // Only Host creates Rapier3D physics world (120 Hz substeps for rock-solid stacking!)
     if (this.ctx.bridge.isHost()) {
-      this.world = new CANNON.World({
-        gravity: new CANNON.Vec3(0, -14.5, 0),
-      });
-      this.world.broadphase = new CANNON.SAPBroadphase(this.world);
-      this.world.allowSleep = false;
-      this.world.defaultContactMaterial.friction = 1.2;
-      this.world.defaultContactMaterial.restitution = 0.01;
+      this.world = new RAPIER.World({ x: 0, y: -14.5, z: 0 });
+      this.world.timestep = 1 / 120;
     }
 
     // Build stage pads
@@ -381,15 +377,19 @@ export class FragileExpressGame implements IMinigame {
       const [px, py, pz] = pad.pos;
       const [sx, sy, sz] = pad.size;
 
-      let body: CANNON.Body | null = null;
+      let body: RAPIER.RigidBody | null = null;
+      let collider: RAPIER.Collider | null = null;
       if (this.world) {
-        body = new CANNON.Body({
-          mass: 0,
-          type: pad.isMoving ? CANNON.Body.KINEMATIC : CANNON.Body.STATIC,
-          shape: new CANNON.Box(new CANNON.Vec3(sx / 2, sy / 2, sz / 2)),
-          position: new CANNON.Vec3(px, py, pz),
-        });
-        this.world.addBody(body);
+        const desc = pad.isMoving
+          ? RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(px, py, pz)
+          : RAPIER.RigidBodyDesc.fixed().setTranslation(px, py, pz);
+        body = this.world.createRigidBody(desc);
+        collider = this.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(sx / 2, sy / 2, sz / 2)
+            .setFriction(1.2)
+            .setRestitution(0.01),
+          body
+        );
       }
 
       const group = new THREE.Group();
@@ -422,6 +422,7 @@ export class FragileExpressGame implements IMinigame {
           mesh: group,
           deckMat,
           body,
+          collider,
           state: 'solid',
           timer: 0,
         });
@@ -474,15 +475,19 @@ export class FragileExpressGame implements IMinigame {
       pivotGroup.add(bobMesh);
       this.stageRoot.add(pivotGroup);
 
-      let pBody: CANNON.Body | null = null;
+      let pBody: RAPIER.RigidBody | null = null;
       if (this.world) {
-        pBody = new CANNON.Body({
-          mass: 0,
-          type: CANNON.Body.KINEMATIC,
-          shape: new CANNON.Sphere(pDef.bobRadius),
-          position: new CANNON.Vec3(pDef.pivot[0], pDef.pivot[1] - pDef.length, pDef.pivot[2]),
-        });
-        this.world.addBody(pBody);
+        pBody = this.world.createRigidBody(
+          RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+            pDef.pivot[0],
+            pDef.pivot[1] - pDef.length,
+            pDef.pivot[2]
+          )
+        );
+        this.world.createCollider(
+          RAPIER.ColliderDesc.ball(pDef.bobRadius).setRestitution(0.4),
+          pBody
+        );
       }
       this.pendulums.push({ def: pDef, pivotGroup, bobMesh, body: pBody });
     }
@@ -534,13 +539,17 @@ export class FragileExpressGame implements IMinigame {
     this.carrierSmoothPitch = 0;
 
     if (this.world) {
-      // Deterministic KINEMATIC carrier driven smoothly by player positions & jumps (zero spring jitter!)
-      this.carrierBody = new CANNON.Body({
-        mass: 0,
-        type: CANNON.Body.KINEMATIC,
-        shape: new CANNON.Box(new CANNON.Vec3(CARRIER_HALF_W, 0.14, CARRIER_HALF_D)),
-        position: new CANNON.Vec3(spawn.x, startY, spawn.z),
-      });
+      // Deterministic Rapier kinematicPositionBased carrier (zero spring jitter, rock-solid friction!)
+      this.carrierBody = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(spawn.x, startY, spawn.z)
+      );
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(CARRIER_HALF_W, 0.14, CARRIER_HALF_D)
+          .setFriction(1.2)
+          .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Max)
+          .setRestitution(0.01),
+        this.carrierBody
+      );
 
       // Stage 3: add shallow retaining bowl walls around the carrier for the rolling plasma orb!
       if (stage.cargoKind === 'plasma-orb') {
@@ -561,9 +570,12 @@ export class FragileExpressGame implements IMinigame {
           { pos: [CARRIER_HALF_W - 0.15, 0.22, 0], size: [wallT, wallH, CARRIER_HALF_D * 1.9] },
         ];
         for (const ws of wallSpecs) {
-          this.carrierBody.addShape(
-            new CANNON.Box(new CANNON.Vec3(ws.size[0] / 2, ws.size[1] / 2, ws.size[2] / 2)),
-            new CANNON.Vec3(ws.pos[0], ws.pos[1], ws.pos[2])
+          this.world.createCollider(
+            RAPIER.ColliderDesc.cuboid(ws.size[0] / 2, ws.size[1] / 2, ws.size[2] / 2)
+              .setTranslation(ws.pos[0], ws.pos[1], ws.pos[2])
+              .setFriction(1.0)
+              .setRestitution(0.05),
+            this.carrierBody
           );
           const wMesh = new THREE.Mesh(
             new THREE.BoxGeometry(ws.size[0], ws.size[1], ws.size[2]),
@@ -573,8 +585,6 @@ export class FragileExpressGame implements IMinigame {
           this.carrierMesh.add(wMesh);
         }
       }
-
-      this.world.addBody(this.carrierBody);
     } else if (stage.cargoKind === 'plasma-orb') {
       // Visual-only shallow bowl on Clients
       const bowlMat = new THREE.MeshStandardMaterial({
@@ -647,16 +657,23 @@ export class FragileExpressGame implements IMinigame {
       mesh.position.set(sx, baseY + offsetY, sz);
       this.stageRoot.add(mesh);
 
-      let body: CANNON.Body | null = null;
+      let body: RAPIER.RigidBody | null = null;
       if (this.world) {
-        body = new CANNON.Body({
-          mass: 2.0,
-          shape: new CANNON.Sphere(r),
-          position: new CANNON.Vec3(sx, baseY + offsetY, sz),
-          linearDamping: 0.42,
-          angularDamping: 0.85,
-        });
-        this.world.addBody(body);
+        body = this.world.createRigidBody(
+          RAPIER.RigidBodyDesc.dynamic()
+            .setTranslation(sx, baseY + offsetY, sz)
+            .setLinearDamping(0.45)
+            .setAngularDamping(0.88)
+            .setCanSleep(false)
+        );
+        this.world.createCollider(
+          RAPIER.ColliderDesc.ball(r)
+            .setMass(2.0)
+            .setFriction(1.2)
+            .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Max)
+            .setRestitution(0.01),
+          body
+        );
       }
       this.cargoPieces.push({
         body,
@@ -708,16 +725,23 @@ export class FragileExpressGame implements IMinigame {
     mesh.position.set(x, y, z);
     this.stageRoot.add(mesh);
 
-    let body: CANNON.Body | null = null;
+    let body: RAPIER.RigidBody | null = null;
     if (this.world) {
-      body = new CANNON.Body({
-        mass,
-        shape: new CANNON.Box(new CANNON.Vec3(radius * 0.92, height / 2, radius * 0.92)),
-        position: new CANNON.Vec3(x, y, z),
-        linearDamping: 0.32,
-        angularDamping: 0.85,
-      });
-      this.world.addBody(body);
+      body = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(x, y, z)
+          .setLinearDamping(0.35)
+          .setAngularDamping(0.9)
+          .setCanSleep(false)
+      );
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(radius * 0.94, height / 2, radius * 0.94)
+          .setMass(mass)
+          .setFriction(1.2)
+          .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Max)
+          .setRestitution(0.01),
+        body
+      );
     }
 
     this.cargoPieces.push({
@@ -888,7 +912,7 @@ export class FragileExpressGame implements IMinigame {
     for (const cp of this.crumblePads) {
       cp.state = 'solid';
       cp.timer = 0;
-      if (cp.body) cp.body.collisionResponse = true;
+      if (cp.collider) cp.collider.setEnabled(true);
       this.applyCrumbleVisual(cp, 0);
     }
     const spawn = this.getStageSpawnOrigin();
@@ -899,18 +923,18 @@ export class FragileExpressGame implements IMinigame {
     this.carrierSmoothPitch = 0;
 
     if (this.carrierBody) {
-      this.carrierBody.position.set(spawn.x, startY, spawn.z);
-      this.carrierBody.velocity.set(0, 0, 0);
-      this.carrierBody.angularVelocity.set(0, 0, 0);
-      this.carrierBody.quaternion.set(0, 0, 0, 1);
+      this.carrierBody.setTranslation({ x: spawn.x, y: startY, z: spawn.z }, true);
+      this.carrierBody.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+      this.carrierBody.setNextKinematicTranslation({ x: spawn.x, y: startY, z: spawn.z });
+      this.carrierBody.setNextKinematicRotation({ x: 0, y: 0, z: 0, w: 1 });
     }
 
     for (const piece of this.cargoPieces) {
       if (!piece.body) continue;
-      piece.body.position.set(spawn.x, startY + piece.offsetY, spawn.z);
-      piece.body.velocity.set(0, 0, 0);
-      piece.body.angularVelocity.set(0, 0, 0);
-      piece.body.quaternion.set(0, 0, 0, 1);
+      piece.body.setTranslation({ x: spawn.x, y: startY + piece.offsetY, z: spawn.z }, true);
+      piece.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      piece.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      piece.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
     }
 
     for (const p of this.players) {
@@ -1116,7 +1140,9 @@ export class FragileExpressGame implements IMinigame {
       movingOffsets.push(offset);
       const nx = mp.def.pos[0] + offset;
       mp.mesh.position.x = nx;
-      if (mp.body) mp.body.position.x = nx;
+      if (mp.body) {
+        mp.body.setNextKinematicTranslation({ x: nx, y: mp.def.pos[1], z: mp.def.pos[2] });
+      }
     }
 
     const pendulumAngles: number[] = [];
@@ -1128,7 +1154,7 @@ export class FragileExpressGame implements IMinigame {
       if (pend.body) {
         const bx = pend.def.pivot[0] + Math.sin(angle) * pend.def.length;
         const by = pend.def.pivot[1] - Math.cos(angle) * pend.def.length;
-        pend.body.position.set(bx, by, pend.def.pivot[2]);
+        pend.body.setNextKinematicTranslation({ x: bx, y: by, z: pend.def.pivot[2] });
       }
     }
 
@@ -1204,10 +1230,8 @@ export class FragileExpressGame implements IMinigame {
         }
 
         // Keep avatar facing toward the carrier center
-        p.rotY = Math.atan2(
-          this.carrierBody.position.x - p.pos.x,
-          this.carrierBody.position.z - p.pos.z
-        );
+        const cPos = this.carrierBody.translation();
+        p.rotY = Math.atan2(cPos.x - p.pos.x, cPos.z - p.pos.z);
       }
 
       // Deterministic, rock-solid carrier pose from the players' average center & relative heights!
@@ -1273,27 +1297,21 @@ export class FragileExpressGame implements IMinigame {
         this.carrierSmoothRoll = THREE.MathUtils.lerp(prevRoll, targetRoll, smooth);
         this.carrierSmoothPitch = THREE.MathUtils.lerp(prevPitch, targetPitch, smooth);
 
-        // Set kinematic velocity so cannon-es transfers smooth friction/inertia to the RigidBody cargo
-        this.carrierBody.velocity.set(
-          (this.carrierSmoothPos.x - prevX) / fixedStep,
-          (this.carrierSmoothPos.y - prevY) / fixedStep,
-          (this.carrierSmoothPos.z - prevZ) / fixedStep
+        // Rapier kinematicPositionBased automatically computes exact surface velocity for rock-solid cargo friction!
+        const nextQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(this.carrierSmoothPitch, 0, this.carrierSmoothRoll)
         );
-        this.carrierBody.angularVelocity.set(
-          (this.carrierSmoothPitch - prevPitch) / fixedStep,
-          0,
-          (this.carrierSmoothRoll - prevRoll) / fixedStep
-        );
-        this.carrierBody.position.set(
-          this.carrierSmoothPos.x,
-          this.carrierSmoothPos.y,
-          this.carrierSmoothPos.z
-        );
-        this.carrierBody.quaternion.setFromEuler(
-          this.carrierSmoothPitch,
-          0,
-          this.carrierSmoothRoll
-        );
+        this.carrierBody.setNextKinematicTranslation({
+          x: this.carrierSmoothPos.x,
+          y: this.carrierSmoothPos.y,
+          z: this.carrierSmoothPos.z,
+        });
+        this.carrierBody.setNextKinematicRotation({
+          x: nextQuat.x,
+          y: nextQuat.y,
+          z: nextQuat.z,
+          w: nextQuat.w,
+        });
       }
 
       // Update crumbling / disappearing platforms (stepped on -> warn -> vanish -> respawn)
@@ -1314,7 +1332,7 @@ export class FragileExpressGame implements IMinigame {
           if (cp.timer <= 0) {
             cp.state = 'gone';
             cp.timer = 3.5;
-            if (cp.body) cp.body.collisionResponse = false;
+            if (cp.collider) cp.collider.setEnabled(false);
             this.ctx.sound.playSubDrop();
           }
         } else if (cp.state === 'gone') {
@@ -1322,7 +1340,7 @@ export class FragileExpressGame implements IMinigame {
           if (cp.timer <= 0) {
             cp.state = 'solid';
             cp.timer = 0;
-            if (cp.body) cp.body.collisionResponse = true;
+            if (cp.collider) cp.collider.setEnabled(true);
           }
         }
         const delay = pad.crumbleDelay ?? 2.7;
@@ -1330,35 +1348,23 @@ export class FragileExpressGame implements IMinigame {
         this.applyCrumbleVisual(cp, ratio);
       }
 
-      this.world.step(fixedStep);
+      // 2 Rapier substeps at 1/120 s per 60 Hz frame for rock-solid stacked cargo!
+      this.world.step();
+      this.world.step();
     }
 
-    // Sync visuals
-    this.carrierMesh.position.set(
-      this.carrierBody.position.x,
-      this.carrierBody.position.y,
-      this.carrierBody.position.z
-    );
-    this.carrierMesh.quaternion.set(
-      this.carrierBody.quaternion.x,
-      this.carrierBody.quaternion.y,
-      this.carrierBody.quaternion.z,
-      this.carrierBody.quaternion.w
-    );
+    // Sync visuals from Rapier bodies
+    const cbPos = this.carrierBody.translation();
+    const cbRot = this.carrierBody.rotation();
+    this.carrierMesh.position.set(cbPos.x, cbPos.y, cbPos.z);
+    this.carrierMesh.quaternion.set(cbRot.x, cbRot.y, cbRot.z, cbRot.w);
 
     for (const piece of this.cargoPieces) {
       if (!piece.body) continue;
-      piece.mesh.position.set(
-        piece.body.position.x,
-        piece.body.position.y,
-        piece.body.position.z
-      );
-      piece.mesh.quaternion.set(
-        piece.body.quaternion.x,
-        piece.body.quaternion.y,
-        piece.body.quaternion.z,
-        piece.body.quaternion.w
-      );
+      const pt = piece.body.translation();
+      const pr = piece.body.rotation();
+      piece.mesh.position.set(pt.x, pt.y, pt.z);
+      piece.mesh.quaternion.set(pr.x, pr.y, pr.z, pr.w);
     }
 
     for (const p of this.players) {
@@ -1369,18 +1375,14 @@ export class FragileExpressGame implements IMinigame {
     // Check cargo breakage & goal delivery
     if (!this.won) {
       const cargoFell = this.cargoPieces.some(
-        (c) => c.body && c.body.position.y < this.carrierBody!.position.y - 1.35
+        (c) => c.body && c.body.translation().y < cbPos.y - 1.35
       );
-      if (cargoFell || this.carrierBody.position.y < -3.0) {
+      if (cargoFell || cbPos.y < -3.0) {
         this.breaks += 1;
         this.ctx.sound.playCargoShatter();
         this.ctx.addCameraShake(0.5, 0.35);
         this.ctx.spawnParticleBurst(
-          new THREE.Vector3(
-            this.carrierBody.position.x,
-            this.carrierBody.position.y + 0.4,
-            this.carrierBody.position.z
-          ),
+          new THREE.Vector3(cbPos.x, cbPos.y + 0.4, cbPos.z),
           '#ffb800',
           22,
           7.5
@@ -1390,8 +1392,8 @@ export class FragileExpressGame implements IMinigame {
 
       const goalPad = stage.pads[stage.pads.length - 1];
       const onGoal =
-        Math.abs(this.carrierBody.position.x - goalPad.pos[0]) < goalPad.size[0] / 2 - 1.0 &&
-        Math.abs(this.carrierBody.position.z - goalPad.pos[2]) < goalPad.size[2] / 2 - 1.0;
+        Math.abs(cbPos.x - goalPad.pos[0]) < goalPad.size[0] / 2 - 1.0 &&
+        Math.abs(cbPos.z - goalPad.pos[2]) < goalPad.size[2] / 2 - 1.0;
 
       if (onGoal) {
         this.goalHold += dt;
@@ -1403,30 +1405,34 @@ export class FragileExpressGame implements IMinigame {
       }
     }
 
-    // Broadcast authoritative World State (~45 Hz)
+    // Broadcast authoritative World State (25 Hz)
     this.netTimer += dt;
     if (this.netTimer >= NET_SYNC_INTERVAL) {
       this.netTimer = 0;
       const packet: FeStatePacket = {
         stageIdx: this.stageIdx,
         carrier: {
-          px: this.carrierBody.position.x,
-          py: this.carrierBody.position.y,
-          pz: this.carrierBody.position.z,
-          qx: this.carrierBody.quaternion.x,
-          qy: this.carrierBody.quaternion.y,
-          qz: this.carrierBody.quaternion.z,
-          qw: this.carrierBody.quaternion.w,
+          px: Math.round(cbPos.x * 100) / 100,
+          py: Math.round(cbPos.y * 100) / 100,
+          pz: Math.round(cbPos.z * 100) / 100,
+          qx: Math.round(cbRot.x * 1000) / 1000,
+          qy: Math.round(cbRot.y * 1000) / 1000,
+          qz: Math.round(cbRot.z * 1000) / 1000,
+          qw: Math.round(cbRot.w * 1000) / 1000,
         },
-        cargo: this.cargoPieces.map((c) => ({
-          px: c.body ? c.body.position.x : c.mesh.position.x,
-          py: c.body ? c.body.position.y : c.mesh.position.y,
-          pz: c.body ? c.body.position.z : c.mesh.position.z,
-          qx: c.body ? c.body.quaternion.x : c.mesh.quaternion.x,
-          qy: c.body ? c.body.quaternion.y : c.mesh.quaternion.y,
-          qz: c.body ? c.body.quaternion.z : c.mesh.quaternion.z,
-          qw: c.body ? c.body.quaternion.w : c.mesh.quaternion.w,
-        })),
+        cargo: this.cargoPieces.map((c) => {
+          const pt = c.body ? c.body.translation() : c.mesh.position;
+          const pr = c.body ? c.body.rotation() : c.mesh.quaternion;
+          return {
+            px: Math.round(pt.x * 100) / 100,
+            py: Math.round(pt.y * 100) / 100,
+            pz: Math.round(pt.z * 100) / 100,
+            qx: Math.round(pr.x * 1000) / 1000,
+            qy: Math.round(pr.y * 1000) / 1000,
+            qz: Math.round(pr.z * 1000) / 1000,
+            qw: Math.round(pr.w * 1000) / 1000,
+          };
+        }),
         players: this.players.map((p) => ({
           id: p.id,
           px: p.pos.x,

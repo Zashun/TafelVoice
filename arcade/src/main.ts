@@ -1,4 +1,5 @@
 import './style.css';
+import RAPIER from '@dimforge/rapier3d-compat';
 import { HostBridge } from './core/HostBridge';
 import { EconomyStore } from './core/EconomyStore';
 import { SoundManager } from './core/SoundManager';
@@ -13,7 +14,9 @@ import { AirHockeyGame } from './games/air-hockey/AirHockeyGame';
 import { NeonSwarmGame } from './games/neon-swarm/NeonSwarmGame';
 import { VaultRaidersGame } from './games/vault-raiders/VaultRaidersGame';
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
+  await RAPIER.init();
+
   const canvas = document.getElementById('arcade-canvas') as HTMLCanvasElement | null;
   const uiRoot = document.getElementById('ui-root');
 
@@ -203,4 +206,4 @@ function bootstrap(): void {
   });
 }
 
-bootstrap();
+void bootstrap();
