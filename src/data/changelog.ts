@@ -15,9 +15,24 @@ export interface ChangelogRelease {
   items: ChangelogItem[];
 }
 
-export const CURRENT_APP_VERSION = "1.7.4";
+export const CURRENT_APP_VERSION = "1.7.5";
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "1.7.5",
+    date: "2026-12-29",
+    headline: "Neon Air Hockey (2D-Minigame) im großen Hochkant-Format",
+    subtitle:
+      "Das 2D-Minigame Neon Air Hockey nutzt jetzt ein 47 % größeres Hochkant-Spielfeld mit optimaler Perspektive für beide Spieler.",
+    items: [
+      {
+        category: "improvement",
+        title: "Neon Air Hockey: Größeres Hochkant-Spielfeld (560 × 880)",
+        description:
+          "Statt Querformat spielen beide Teilnehmer jetzt auf einem deutlich größeren Hochkant-Tisch mit automatischer 180°-Ansicht für Spieler 2, sodass beide bequem von unten nach oben spielen.",
+      },
+    ],
+  },
   {
     version: "1.7.4",
     date: "2026-12-05",
