@@ -28,6 +28,7 @@ import { soundManager } from "./soundManager";
 import {
   RTC_CONFIG,
   StatsAccumulator,
+  applyReceiverLowLatency,
   applySenderParameters,
   collectPeerDiagnostics,
   mungeSdp,
@@ -75,6 +76,10 @@ interface RemotePeerRecord {
   statsAcc: StatsAccumulator;
   fallbackRttMs: number | null;
   stats: ReturnType<typeof createEmptyStats>;
+  createdAt: number;
+  audioCallStartedAt: number;
+  webcamCallStartedAt: number;
+  screenCallStartedAt: number;
 }
 
 export function slugifyRoomName(raw: string): string {
@@ -745,8 +750,25 @@ export class TafelRoomManager {
   }
 
   private ensureRemoteRecord(entry: RosterEntry): RemotePeerRecord {
+    // Evict stale ghost records when the same user rejoins with a new peerId!
+    if (entry.userId) {
+      const stalePeerIds: string[] = [];
+      for (const existing of this.remotes.values()) {
+        if (existing.userId === entry.userId && existing.peerId !== entry.peerId) {
+          stalePeerIds.push(existing.peerId);
+        }
+      }
+      for (const staleId of stalePeerIds) {
+        this.removeRemotePeer(staleId);
+        if (this.status.isHost) {
+          this.broadcastControl({ type: "peer-left", peerId: staleId });
+        }
+      }
+    }
+
     let record = this.remotes.get(entry.peerId);
     if (!record) {
+      const now = Date.now();
       record = {
         peerId: entry.peerId,
         userId: entry.userId,
@@ -772,6 +794,10 @@ export class TafelRoomManager {
         statsAcc: { lastTs: 0, lastAudioBytes: 0, lastVideoBytes: 0 },
         fallbackRttMs: null,
         stats: createEmptyStats(),
+        createdAt: now,
+        audioCallStartedAt: 0,
+        webcamCallStartedAt: 0,
+        screenCallStartedAt: 0,
       };
       this.remotes.set(entry.peerId, record);
       if (this.status.phase === "connected") {
@@ -795,8 +821,20 @@ export class TafelRoomManager {
 
   private bindDataConnection(record: RemotePeerRecord, conn: DataConnection): void {
     if (record.dataConn && record.dataConn !== conn && record.dataConn.open) {
-      // Keep the already-open connection unless replacing a closed one
-      if (!conn.open) return;
+      // Keep the already-open connection and close the redundant duplicate cleanly
+      if (!conn.open) {
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      try {
+        record.dataConn.close();
+      } catch {
+        // ignore
+      }
     }
 
     record.dataConn = conn;
@@ -1032,37 +1070,69 @@ export class TafelRoomManager {
     this.pushActiveVideoStreamsTo(record);
   }
 
-  private isAudioCallAlive(call: MediaConnection | null): boolean {
+  private isMediaCallHealthy(
+    call: MediaConnection | null,
+    startedAt: number,
+    requireStream: boolean,
+    hasStream: boolean,
+    stallTimeoutMs = 7000
+  ): boolean {
     if (!call) return false;
     const pc = call.peerConnection;
-    if (!pc) return true; // Still negotiating before PeerJS exposes peerConnection
+    const ageMs = startedAt > 0 ? Date.now() - startedAt : 0;
+    if (!pc) {
+      // Still negotiating before PeerJS exposes peerConnection; fail if stuck too long
+      return ageMs < stallTimeoutMs;
+    }
     const pcState = pc.connectionState;
     const iceState = pc.iceConnectionState;
-    return (
-      pcState !== "failed" &&
-      pcState !== "closed" &&
-      iceState !== "failed" &&
-      iceState !== "closed"
-    );
+    if (
+      pcState === "failed" ||
+      pcState === "closed" ||
+      iceState === "failed" ||
+      iceState === "closed"
+    ) {
+      return false;
+    }
+    const connected =
+      pcState === "connected" || iceState === "connected" || iceState === "completed";
+    if (connected) {
+      // Connected, but if we expect an incoming stream and still have none after timeout, retry
+      if (requireStream && !hasStream && ageMs > stallTimeoutMs) {
+        return false;
+      }
+      return true;
+    }
+    // Still connecting/checking/new/disconnected — allow up to stallTimeoutMs before retrying
+    return ageMs < stallTimeoutMs;
   }
 
-  private ensureAudioCallWith(record: RemotePeerRecord): void {
+  private ensureAudioCallWith(record: RemotePeerRecord, force = false): void {
     if (!this.peer || this.peer.destroyed || !this.status.selfPeerId) return;
 
-    // Prevent duplicate parallel audio calls while an existing call is still negotiating
-    // (especially critical on ultra-low-latency LAN connections where join/open fire back-to-back).
+    // Prevent duplicate parallel audio calls while an existing call is healthy or negotiating
     if (record.audioCall) {
-      if (this.isAudioCallAlive(record.audioCall)) return;
+      if (
+        this.isMediaCallHealthy(
+          record.audioCall,
+          record.audioCallStartedAt,
+          true,
+          Boolean(record.audioStream)
+        )
+      ) {
+        return;
+      }
       try {
         record.audioCall.close();
       } catch {
         // ignore
       }
       record.audioCall = null;
+      record.audioStream = null;
     }
 
-    // Deterministic audio call initiator prevents WebRTC offer glare
-    if (this.status.selfPeerId >= record.peerId) return;
+    // Deterministic audio call initiator prevents WebRTC offer glare (unless watchdog forces recovery)
+    if (!force && this.status.selfPeerId >= record.peerId) return;
 
     const stream = this.localAudioStream || createSilentAudioStream();
     const call = this.peer.call(record.peerId, stream, {
@@ -1071,6 +1141,7 @@ export class TafelRoomManager {
     });
 
     if (call) {
+      record.audioCallStartedAt = Date.now();
       this.attachMediaCallHandlers(record, call, "audio", "outgoing");
     }
   }
@@ -1078,25 +1149,59 @@ export class TafelRoomManager {
   private pushActiveVideoStreamsTo(record: RemotePeerRecord): void {
     if (!this.peer || this.peer.destroyed) return;
 
-    if (this.localWebcamStream && !record.outgoingWebcamCall) {
-      const camBps = this.getWebcamMaxBps();
-      const call = this.peer.call(record.peerId, this.localWebcamStream, {
-        metadata: { kind: "webcam" as MediaCallKind },
-        sdpTransform: (sdp: string) => mungeSdp(sdp, "webcam", camBps),
-      });
-      if (call) {
-        this.attachMediaCallHandlers(record, call, "webcam", "outgoing");
+    if (this.localWebcamStream) {
+      const camHealthy = this.isMediaCallHealthy(
+        record.outgoingWebcamCall,
+        record.webcamCallStartedAt,
+        false,
+        true
+      );
+      if (!camHealthy) {
+        if (record.outgoingWebcamCall) {
+          try {
+            record.outgoingWebcamCall.close();
+          } catch {
+            // ignore
+          }
+          record.outgoingWebcamCall = null;
+        }
+        const camBps = this.getWebcamMaxBps();
+        const call = this.peer.call(record.peerId, this.localWebcamStream, {
+          metadata: { kind: "webcam" as MediaCallKind },
+          sdpTransform: (sdp: string) => mungeSdp(sdp, "webcam", camBps),
+        });
+        if (call) {
+          record.webcamCallStartedAt = Date.now();
+          this.attachMediaCallHandlers(record, call, "webcam", "outgoing");
+        }
       }
     }
 
-    if (this.localScreenStream && !record.outgoingScreenCall) {
-      const scrBps = this.getScreenMaxBps();
-      const call = this.peer.call(record.peerId, this.localScreenStream, {
-        metadata: { kind: "screen" as MediaCallKind },
-        sdpTransform: (sdp: string) => mungeSdp(sdp, "screen", scrBps),
-      });
-      if (call) {
-        this.attachMediaCallHandlers(record, call, "screen", "outgoing");
+    if (this.localScreenStream) {
+      const scrHealthy = this.isMediaCallHealthy(
+        record.outgoingScreenCall,
+        record.screenCallStartedAt,
+        false,
+        true
+      );
+      if (!scrHealthy) {
+        if (record.outgoingScreenCall) {
+          try {
+            record.outgoingScreenCall.close();
+          } catch {
+            // ignore
+          }
+          record.outgoingScreenCall = null;
+        }
+        const scrBps = this.getScreenMaxBps();
+        const call = this.peer.call(record.peerId, this.localScreenStream, {
+          metadata: { kind: "screen" as MediaCallKind },
+          sdpTransform: (sdp: string) => mungeSdp(sdp, "screen", scrBps),
+        });
+        if (call) {
+          record.screenCallStartedAt = Date.now();
+          this.attachMediaCallHandlers(record, call, "screen", "outgoing");
+        }
       }
     }
   }
@@ -1117,12 +1222,18 @@ export class TafelRoomManager {
     });
 
     if (kind === "audio") {
-      // Prevent parallel/glare audio connections with the same peer:
-      // If we are the deterministic initiator and already have an alive audio call, reject the duplicate.
+      // Prevent parallel/glare audio connections with the same peer ONLY if our outgoing call is healthy!
+      // If our outgoing call stalled (>4s without audioStream), accept this incoming recovery call.
       if (
         this.status.selfPeerId &&
         this.status.selfPeerId < call.peer &&
-        this.isAudioCallAlive(record.audioCall)
+        this.isMediaCallHealthy(
+          record.audioCall,
+          record.audioCallStartedAt,
+          true,
+          Boolean(record.audioStream),
+          4000
+        )
       ) {
         try {
           call.close();
@@ -1133,16 +1244,20 @@ export class TafelRoomManager {
       }
 
       const stream = this.localAudioStream || createSilentAudioStream();
+      record.audioCallStartedAt = Date.now();
+      // Attach handlers BEFORE call.answer() so ultra-fast LAN stream events are never missed!
+      this.attachMediaCallHandlers(record, call, "audio", "incoming");
       call.answer(stream, {
         sdpTransform: (sdp: string) => mungeSdp(sdp, "audio"),
       });
-      this.attachMediaCallHandlers(record, call, "audio", "incoming");
     } else {
-      // Receive-only answer for remote webcam or screenshare
-      call.answer(undefined, {
-        sdpTransform: (sdp: string) => mungeSdp(sdp, kind),
-      });
+      // Receive-only answer for remote webcam or screenshare with generous receive ceiling
+      // so the answer SDP never artificially throttles 1080p60 (5 Mbps) or 10–12 Mbps screenshares.
+      const maxRecvBps = kind === "screen" ? 14_000_000 : 6_000_000;
       this.attachMediaCallHandlers(record, call, kind, "incoming");
+      call.answer(undefined, {
+        sdpTransform: (sdp: string) => mungeSdp(sdp, kind, maxRecvBps),
+      });
     }
   }
 
@@ -1214,10 +1329,12 @@ export class TafelRoomManager {
         record.audioStream = remoteStream;
       } else if (kind === "webcam") {
         if (direction === "incoming" && record.incomingWebcamCall !== call) return;
+        applyReceiverLowLatency(call.peerConnection);
         record.hasWebcam = true;
         record.webcamStream = remoteStream;
       } else if (kind === "screen") {
         if (direction === "incoming" && record.incomingScreenCall !== call) return;
+        applyReceiverLowLatency(call.peerConnection);
         record.hasScreen = true;
         record.screenStream = remoteStream;
       }
@@ -1748,13 +1865,60 @@ export class TafelRoomManager {
       }
     }, 1500);
 
-    // 2. DataChannel ping fallback every 3s
+    // 2. DataChannel ping + Media-Call Watchdog & Ghost-Peer Cleanup every 3s
     this.pingInterval = window.setInterval(() => {
       if (this.destroyed) return;
       const ts = performance.now();
+      const now = Date.now();
+      const staleGhostIds: string[] = [];
+
       for (const r of this.remotes.values()) {
         if (r.dataConn?.open) {
           this.sendControl(r.dataConn, { type: "ping", ts });
+
+          // Watchdog: recover stalled/dropped audio calls (prevents stuck "Verbindet..." & deaf peers!)
+          const audioHealthy = this.isMediaCallHealthy(
+            r.audioCall,
+            r.audioCallStartedAt,
+            true,
+            Boolean(r.audioStream),
+            7000
+          );
+          if (!audioHealthy) {
+            const isInitiator = Boolean(this.status.selfPeerId && this.status.selfPeerId < r.peerId);
+            const peerAgeMs = now - r.createdAt;
+            if (isInitiator) {
+              this.ensureAudioCallWith(r, false);
+            } else if (!r.audioStream && peerAgeMs > 8000) {
+              // Fallback: if deterministic initiator's offer never arrived after 8s, dial ourselves!
+              this.ensureAudioCallWith(r, true);
+            }
+          }
+
+          // Watchdog: recover stalled/dropped outgoing webcam or screenshare calls
+          if (this.localWebcamStream || this.localScreenStream) {
+            this.pushActiveVideoStreamsTo(r);
+          }
+        } else {
+          // Ghost-peer cleanup: if DataConnection never opened or died without firing close (>15s)
+          const dataPcState = (
+            r.dataConn as unknown as { peerConnection?: RTCPeerConnection } | null
+          )?.peerConnection?.connectionState;
+          const peerAgeMs = now - r.createdAt;
+          if (
+            dataPcState === "failed" ||
+            dataPcState === "closed" ||
+            (!r.audioStream && peerAgeMs > 15000)
+          ) {
+            staleGhostIds.push(r.peerId);
+          }
+        }
+      }
+
+      for (const ghostId of staleGhostIds) {
+        this.removeRemotePeer(ghostId);
+        if (this.status.isHost) {
+          this.broadcastControl({ type: "peer-left", peerId: ghostId });
         }
       }
     }, 3000);

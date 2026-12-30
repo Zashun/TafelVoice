@@ -15,9 +15,36 @@ export interface ChangelogRelease {
   items: ChangelogItem[];
 }
 
-export const CURRENT_APP_VERSION = "1.7.5";
+export const CURRENT_APP_VERSION = "1.7.6";
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: "1.7.6",
+    date: "2026-12-30",
+    headline: "Stabilitäts-Hotfix: Kein „Verbindet…“-Hänger, keine Doppel-Peers & flüssigere Cam",
+    subtitle:
+      "Automatische Wiederherstellung hängender Audio-/Webcam-Calls, sofortiges Aufräumen von Geister-Teilnehmern beim Rejoin und flüssigere Internet-P2P-Webcam ohne Zeitlupe.",
+    items: [
+      {
+        category: "improvement",
+        title: "Media-Call-Watchdog & Auto-Recovery für LAN & P2P",
+        description:
+          "Hängende Audio-, Webcam- und Screenshare-Verbindungen („Verbindet…“) werden alle 3 Sekunden erkannt und automatisch neu aufgebaut; zudem werden eingehende Stream-Handler jetzt vor dem Answer-Handshake registriert.",
+      },
+      {
+        category: "improvement",
+        title: "Keine doppelten Teilnehmer mehr nach Rejoin",
+        description:
+          "Verlässt jemand den Call und tritt neu bei, werden alte Geister-Verbindungen derselben User-ID sofort aufgeräumt und aus dem Roster entfernt.",
+      },
+      {
+        category: "improvement",
+        title: "Flüssigere Internet-Webcam & AudioContext Auto-Resume",
+        description:
+          "Webcams nutzen jetzt maintain-framerate + Low-Latency-Jitter-Buffer (playoutDelayHint = 0) mit höheren Empfänger-Bitraten-Caps (6 Mbit/s Cam, 14 Mbit/s Screen) gegen Zeitlupen-Effekte; zudem wird ein pausierter AudioContext automatisch wieder aktiviert.",
+      },
+    ],
+  },
   {
     version: "1.7.5",
     date: "2026-12-29",

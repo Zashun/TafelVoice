@@ -54,6 +54,9 @@ export function ParticipantAudioElement({
 
     try {
       const ctx = getSharedAudioContext();
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
       source = ctx.createMediaStreamSource(stream);
 
       gainNode = ctx.createGain();

@@ -6,15 +6,34 @@ import {
 } from "../types/rtc";
 
 let sharedAudioContext: AudioContext | null = null;
+let audioUnlockRegistered = false;
+
+function registerAudioContextUnlock(): void {
+  if (audioUnlockRegistered || typeof window === "undefined") return;
+  audioUnlockRegistered = true;
+  const resumeCtx = () => {
+    if (sharedAudioContext && sharedAudioContext.state === "suspended") {
+      sharedAudioContext.resume().catch(() => {});
+    }
+  };
+  window.addEventListener("pointerdown", resumeCtx, { passive: true });
+  window.addEventListener("keydown", resumeCtx, { passive: true });
+}
 
 /**
  * Returns a single shared 48 kHz low-latency AudioContext to minimize memory/CPU usage.
  */
 export function getSharedAudioContext(): AudioContext {
+  registerAudioContextUnlock();
   if (!sharedAudioContext || sharedAudioContext.state === "closed") {
     sharedAudioContext = new AudioContext({
       sampleRate: 48000,
       latencyHint: "interactive",
+    });
+    sharedAudioContext.addEventListener("statechange", () => {
+      if (sharedAudioContext && sharedAudioContext.state === "suspended") {
+        sharedAudioContext.resume().catch(() => {});
+      }
     });
   }
   if (sharedAudioContext.state === "suspended") {
@@ -444,6 +463,13 @@ export async function applyOutputDevice(
   try {
     await sinkable.setSinkId(deviceId === "default" ? "" : deviceId);
   } catch {
-    // Ignore if device disappeared or browser refuses sink change
+    // Saved output device may have been unplugged — fall back to system default!
+    if (deviceId && deviceId !== "default") {
+      try {
+        await sinkable.setSinkId("");
+      } catch {
+        // ignore
+      }
+    }
   }
 }

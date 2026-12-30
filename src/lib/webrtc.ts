@@ -63,7 +63,14 @@ function prioritizeLanCandidatesInSdp(lines: string[]): string[] {
     const typIndex = parts.indexOf("typ");
     const candType = typIndex !== -1 ? parts[typIndex + 1] : "";
 
-    if (candType === "host" && isPrivateLanAddress(ip)) {
+    const isRoutableLanIpv4 =
+      ip.startsWith("192.168.") ||
+      ip.startsWith("10.") ||
+      (ip.startsWith("172.") &&
+        Number(ip.split(".")[1]) >= 16 &&
+        Number(ip.split(".")[1]) <= 31);
+
+    if (candType === "host" && isRoutableLanIpv4) {
       // Highest valid RFC 5245 priority tier for UDP private IPv4 host candidates
       const boostedPriority = protocol === "udp" ? 2130706431 : 2122260223;
       parts[3] = String(boostedPriority);
@@ -244,13 +251,32 @@ export async function applySenderParameters(
           (kind === "screen" ? BITRATE_LIMITS.SCREEN_MAX_BPS : BITRATE_LIMITS.WEBCAM_MAX_BPS);
         params.encodings[0].maxBitrate = maxVideoBps;
         params.degradationPreference =
-          kind === "screen" ? "maintain-resolution" : "balanced";
+          kind === "screen" ? "maintain-resolution" : "maintain-framerate";
       }
 
       await sender.setParameters(params);
     } catch {
       // Some WebRTC states reject setParameters until negotiation settles; safe to ignore and retry.
     }
+  }
+}
+
+/**
+ * Hints Chromium's WebRTC jitter buffer to keep video playout latency minimal,
+ * preventing slow-motion catch-up bursts on Internet P2P connections.
+ */
+export function applyReceiverLowLatency(pc: RTCPeerConnection | undefined): void {
+  if (!pc) return;
+  try {
+    for (const receiver of pc.getReceivers()) {
+      if (receiver.track?.kind !== "video") continue;
+      const r = receiver as RTCRtpReceiver & { playoutDelayHint?: number };
+      if ("playoutDelayHint" in r) {
+        r.playoutDelayHint = 0;
+      }
+    }
+  } catch {
+    // Ignore if browser does not support playoutDelayHint
   }
 }
 
